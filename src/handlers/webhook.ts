@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { Env, LineWebhookBody, PostbackEvent, FollowEvent, PostbackAction } from '../types';
+import type { Env, LineWebhookBody, PostbackEvent, FollowEvent, MessageEvent, PostbackAction } from '../types';
 import { verifySignature, replyMessage, getLineProfile } from '../services/line';
 import {
   createSupabaseClient,
@@ -40,6 +40,9 @@ webhook.post('/webhook', async (c) => {
         case 'postback':
           await handlePostback(c.env, supabase, event as PostbackEvent);
           break;
+        case 'message':
+          await handleMessage(c.env, supabase, event as MessageEvent);
+          break;
         case 'follow':
           await handleFollow(c.env, supabase, event as FollowEvent);
           break;
@@ -53,6 +56,43 @@ webhook.post('/webhook', async (c) => {
 
   return c.json({ success: true });
 });
+
+// Messageイベント処理（テキストメッセージ）
+async function handleMessage(
+  env: Env,
+  supabase: ReturnType<typeof createSupabaseClient>,
+  event: MessageEvent
+): Promise<void> {
+  if (event.message.type !== 'text' || !event.message.text) {
+    return;
+  }
+
+  const userId = event.source.userId;
+  const text = event.message.text.trim();
+
+  // プロフィールが存在しない場合は作成
+  let profile = await getProfile(supabase, userId);
+  if (!profile) {
+    const lineProfile = await getLineProfile(env, userId);
+    profile = await createProfile(supabase, userId, lineProfile?.displayName || null);
+  }
+
+  let replyText: string;
+
+  // テキストに応じて処理を分岐
+  if (text === '外出' || text.includes('外に出た')) {
+    const { profile: updatedProfile } = await recordActivity(supabase, userId, 'went_out');
+    replyText = getWentOutMessage(updatedProfile.streak_count);
+  } else if (text === '在宅' || text.includes('家で元気')) {
+    await recordActivity(supabase, userId, 'stayed_home');
+    replyText = getStayedHomeMessage();
+  } else {
+    // 未対応のテキストは無視（または案内メッセージ）
+    replyText = '下のメニューボタンをタップしてね 👇';
+  }
+
+  await replyMessage(env, event.replyToken, replyText);
+}
 
 // Postbackイベント処理
 async function handlePostback(
