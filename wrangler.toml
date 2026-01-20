@@ -1,0 +1,13 @@
+name = "odekake-check"
+main = "src/index.ts"
+compatibility_date = "2024-05-12"
+
+[triggers]
+crons = ["0 * * * *"]
+
+# 環境変数は wrangler secret put コマンドで設定してください:
+# wrangler secret put LINE_CHANNEL_SECRET
+# wrangler secret put LINE_CHANNEL_ACCESS_TOKEN
+# wrangler secret put SUPABASE_URL
+# wrangler secret put SUPABASE_ANON_KEY
+# wrangler secret put EMERGENCY_WEBHOOK_URL
