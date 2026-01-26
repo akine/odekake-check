@@ -196,3 +196,54 @@ GET /test-alert?user_id=LINE_USER_ID
 - 基本はリッチメニュー（ユーザーが押す→Reply）で動作させ、Push は24h/48hアラートと気分送信のみ。
 - 気分送信は1回につきPush 2通（家族への通知 + 返信時の高齢者への通知）
 - 本番URL: https://odekake-check.weezer-and-you.workers.dev
+- リッチメニューは**テキストメッセージ**を送る設定（postbackではない）。handleMessageで処理している。
+
+---
+
+## 開発ログ
+
+### 2026-01-26: 気分送信機能を実装
+
+**実装内容:**
+- 外出/在宅報告後に気分を選択できるクイックリプライを追加
+- 絵文字3種類: 😊元気 / 😐ふつう / 😫疲れた
+- 家族にPush通知 → 家族も気持ちを返せる双方向コミュニケーション
+
+**変更ファイル:**
+- `src/types/index.ts` - MoodType, MOOD_EMOJI, MOOD_LABEL, MoodLog追加
+- `src/services/line.ts` - クイックリプライ対応（QuickReplyItem型）
+- `src/services/supabase.ts` - recordMood, getWatchedUser追加
+- `src/utils/messages.ts` - 気分関連メッセージ追加
+- `src/handlers/webhook.ts` - 気分送信フロー追加（handleMessage内）
+- `schema.sql` - mood_logsテーブル追加
+
+**Supabaseで実行したSQL:**
+```sql
+CREATE TABLE mood_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  from_user_id TEXT REFERENCES profiles(line_user_id),
+  to_user_id TEXT REFERENCES profiles(line_user_id),
+  mood TEXT CHECK (mood IN ('good', 'normal', 'tired')),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX idx_mood_logs_from ON mood_logs(from_user_id);
+CREATE INDEX idx_mood_logs_to ON mood_logs(to_user_id);
+CREATE INDEX idx_mood_logs_created ON mood_logs(created_at);
+```
+
+**ハマったポイント:**
+- リッチメニューがpostbackではなくテキストを送る設定だった
+- handlePostbackではなくhandleMessageに気分選択を追加する必要があった
+
+**Git:**
+- master → main にリネーム済み
+- GitHub: https://github.com/akine/odekake-check
+
+---
+
+## 競合情報
+
+**らいみー（株式会社Tri-Arrow）** - 直接競合
+- 詳細は `~/notes/articles/limee-vs-odekake-check.md` 参照
+- 月額1,067円〜、2024年10月全国展開
+- 立川市の助成対象機器に認定済み
