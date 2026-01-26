@@ -10,6 +10,20 @@ export interface Env {
 // Supabase テーブル型定義
 export type UserStatus = 'green' | 'yellow' | 'red';
 export type ActionType = 'went_out' | 'stayed_home';
+export type MoodType = 'good' | 'normal' | 'tired';
+
+// 気分の絵文字マッピング
+export const MOOD_EMOJI: Record<MoodType, string> = {
+  good: '😊',
+  normal: '😐',
+  tired: '😫',
+};
+
+export const MOOD_LABEL: Record<MoodType, string> = {
+  good: '元気',
+  normal: 'ふつう',
+  tired: '疲れた',
+};
 
 export interface Profile {
   line_user_id: string;
@@ -17,6 +31,8 @@ export interface Profile {
   last_active_at: string;
   streak_count: number;
   emergency_email: string | null;
+  emergency_line_user_id: string | null;
+  pairing_code: string | null;
   status: UserStatus;
 }
 
@@ -24,6 +40,14 @@ export interface ActivityLog {
   id: string;
   line_user_id: string;
   action_type: ActionType;
+  created_at: string;
+}
+
+export interface MoodLog {
+  id: string;
+  from_user_id: string;
+  to_user_id: string;
+  mood: MoodType;
   created_at: string;
 }
 
@@ -74,4 +98,10 @@ export interface LineProfile {
 }
 
 // Postback アクション型
-export type PostbackAction = 'out' | 'home';
+export type PostbackAction =
+  | 'out'
+  | 'home'
+  | 'mood_good'
+  | 'mood_normal'
+  | 'mood_tired'
+  | 'reply_mood';

@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { Profile, ActivityLog, ActionType, UserStatus, Env } from '../types';
+import type { Profile, ActivityLog, ActionType, UserStatus, Env, MoodType, MoodLog } from '../types';
 
 // Supabaseクライアントを作成
 export function createSupabaseClient(env: Env): SupabaseClient {
@@ -173,4 +173,108 @@ export async function updateUserStatus(
     console.error('Error updating user status:', error);
     throw error;
   }
+}
+
+// ペアリングコードを生成・保存
+export async function generatePairingCode(
+  supabase: SupabaseClient,
+  lineUserId: string
+): Promise<string> {
+  // 6桁のランダムコードを生成
+  const code = Math.floor(100000 + Math.random() * 900000).toString();
+
+  const { error } = await supabase
+    .from('profiles')
+    .update({ pairing_code: code })
+    .eq('line_user_id', lineUserId);
+
+  if (error) {
+    console.error('Error generating pairing code:', error);
+    throw error;
+  }
+
+  return code;
+}
+
+// ペアリングコードでユーザーを検索
+export async function findUserByPairingCode(
+  supabase: SupabaseClient,
+  code: string
+): Promise<Profile | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('pairing_code', code)
+    .single();
+
+  if (error && error.code !== 'PGRST116') {
+    console.error('Error finding user by pairing code:', error);
+    throw error;
+  }
+
+  return data;
+}
+
+// 家族として登録（ペアリング完了）
+export async function linkFamilyMember(
+  supabase: SupabaseClient,
+  targetUserId: string,
+  familyLineUserId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from('profiles')
+    .update({
+      emergency_line_user_id: familyLineUserId,
+      pairing_code: null, // コードをクリア
+    })
+    .eq('line_user_id', targetUserId);
+
+  if (error) {
+    console.error('Error linking family member:', error);
+    throw error;
+  }
+}
+
+// 気分を記録
+export async function recordMood(
+  supabase: SupabaseClient,
+  fromUserId: string,
+  toUserId: string,
+  mood: MoodType
+): Promise<MoodLog> {
+  const { data, error } = await supabase
+    .from('mood_logs')
+    .insert({
+      from_user_id: fromUserId,
+      to_user_id: toUserId,
+      mood,
+    })
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error recording mood:', error);
+    throw error;
+  }
+
+  return data;
+}
+
+// 見守り対象のユーザーを取得（家族が誰を見守っているか）
+export async function getWatchedUser(
+  supabase: SupabaseClient,
+  familyUserId: string
+): Promise<Profile | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('emergency_line_user_id', familyUserId)
+    .single();
+
+  if (error && error.code !== 'PGRST116') {
+    console.error('Error fetching watched user:', error);
+    throw error;
+  }
+
+  return data;
 }

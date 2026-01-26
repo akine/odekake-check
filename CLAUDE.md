@@ -1,59 +1,198 @@
-# CLAUDE.md - Project Configuration
+# CLAUDE.md - おでかけチェック
 
-## Build & Test Commands
-# プロジェクトに合わせて書き換えてください (例: npm, pip, go, cargo)
-build_command: npm run build
-test_command: npm test
-lint_command: npm run lint
-serve_command: npm run dev
+## プロジェクト概要
 
-## Slash Commands (Workflow Shortcuts)
-# ハッカソン優勝者のワークフローを再現するコマンド群
+高齢者向け安否確認LINE Bot。中国の「Demumu」アプリにインスパイアされた、ゲーミフィケーション型の見守りサービス。
 
-# 1. 実装前の計画 (Agents/Plannerの簡易版)
-/plan: 現在のタスクについて、実装手順をステップバイステップで計画してください。既存のコードベースへの影響を考慮し、作成・修正すべきファイルをリストアップしてください。
+**コンセプト**: 「死んでいないかの確認」→「日々の外出（社会参加）の記録」へリフレーミング
 
-# 2. テスト駆動開発 (TDD Workflow)
-/tdd: 以下のTDDサイクルに従って機能を実装してください。
-  1. インターフェース/型定義を作成する
-  2. 失敗するテストを書く (RED)
-  3. テストを通すための最小限のコードを書く (GREEN)
-  4. コードをリファクタリングする (REFACTOR)
-  5. 80%以上のカバレッジを確認する
+**詳細な調査結果**: Deep Research資料はあきちゃんが持ってる。必要なら再度渡してもらう。
 
-# 3. コードレビュー (Agents/Code-Reviewer)
-/review: 変更されたコードに対して、以下の観点で厳格なレビューを行ってください。
-  - セキュリティ（ハードコードされた秘密情報がないか）
-  - パフォーマンス（N+1問題、メモリリーク）
-  - 可読性と保守性
-  - エッジケースの処理
+---
 
-# 4. バグ修正・ビルドエラー解決
-/fix: エラーログを分析し、根本原因を特定してください。対症療法ではなく、原因を取り除く修正案を提示し、修正後にテストを実行してください。
+## 技術スタック
 
-# 5. ドキュメント更新
-/doc: コードの変更に合わせて、README.md や仕様書、JSDoc/Docstringを更新してください。
+- **Backend**: Hono on Cloudflare Workers (TypeScript)
+- **Database**: Supabase (PostgreSQL)
+- **Scheduler**: Cloudflare Workers Cron Triggers (毎時0分)
+- **Frontend**: LINE Messaging API (リッチメニュー駆動)
 
-## Guidelines & Rules
-# AIに守らせる行動指針 (Rules/* から重要な要素を抜粋)
+---
 
-1. **Thinking Process**:
-   - コードを書く前に、必ず「何をするか」を簡潔に思考プロセスとして出力すること。
-   - 複雑な変更を行う場合は、まず `/plan` の実行を提案すること。
+## 開発コマンド
 
-2. **Coding Style**:
-   - コードは既存のプロジェクトのスタイルガイド（命名規則、ディレクトリ構造）に従うこと。
-   - 関数は小さく、単一責任原則（SRP）を守ること。
-   - `console.log` やデバッグ用のプリント文はコミット前に必ず削除すること。
+```bash
+# ローカル開発
+npx wrangler dev
 
-3. **Context Management**:
-   - `read` ツールを使う際は、必要なファイルのみを読み込むこと。一度に大量のファイルを読み込まない。
-   - 変更に関係のないファイルは触らないこと。
+# デプロイ
+npx wrangler deploy
 
-4. **Security**:
-   - APIキーやトークンをコードにハードコードしないこと。必ず環境変数を使用する。
-   - 外部入力を扱う際は、必ずバリデーションを行うこと。
+# ログ確認（リアルタイム）
+npx wrangler tail
 
-5. **Communication**:
-   - 冗長な説明は省略し、コード中心で回答すること。
-   - ファイルを作成・修正した後は、次のステップ（テスト実行など）を提案すること。
+# シークレット設定
+npx wrangler secret put LINE_CHANNEL_SECRET
+npx wrangler secret put LINE_CHANNEL_ACCESS_TOKEN
+npx wrangler secret put SUPABASE_URL
+npx wrangler secret put SUPABASE_ANON_KEY
+npx wrangler secret put EMERGENCY_WEBHOOK_URL  # 未設定でもOK
+```
+
+---
+
+## 実装済み機能 ✅
+
+- [x] リッチメニュー（外に出た / 家で元気）
+- [x] Webhook基本動作（postback / message / follow）
+- [x] Supabase連携（profiles, activity_logs）
+- [x] 連続記録（streak_count）
+- [x] 24時間リマインド送信（Cron）
+- [x] 48時間緊急通知 - 本人へ
+- [x] 48時間緊急通知 - 家族のLINEへ
+- [x] 家族ペアリング機能（「家族登録」→「見守り XXXXXX」）
+- [x] テスト用エンドポイント `/test-alert?user_id=xxx`
+- [x] 気分送信機能（2026-01-26追加）
+  - 外出/在宅報告後に気分を選択（😊元気 / 😐ふつう / 😫疲れた）
+  - 家族にPush通知で気分が届く
+  - 家族も気持ちを返せる（双方向コミュニケーション）
+  - クイックリプライで簡単操作
+
+---
+
+## 未実装 / やれそうなこと 📝
+
+### 優先度高
+
+- [ ] **履歴閲覧（LIFF カレンダー）**
+  - 「履歴を見る」ボタン用
+  - カレンダー形式でスタンプ表示
+  - LIFFで実装
+
+- [ ] **リッチメニューのデザイン調整**
+  - 現状テキストベース、画像付きメニューにすると視認性UP
+  - LINE Official Account Managerで設定
+
+### 優先度中
+
+- [ ] **ウェルカムメッセージの改善**
+  - 友だち追加時に使い方をもっと丁寧に説明
+  - 「家族登録」の案内を含める
+
+- [ ] **見守り解除機能**
+  - 「見守り解除」コマンドで emergency_line_user_id をクリア
+
+- [ ] **複数人見守り対応**
+  - 現状1人しか登録できない
+  - emergency_line_user_ids を配列にする or 別テーブル
+
+- [ ] **24時間リマインドの文言改善**
+  - 天気情報を入れるとか（外部API連携）
+
+### 優先度低 / 将来
+
+- [ ] **管理画面（ダッシュボード）**
+  - ユーザー一覧、アクティブ率の可視化
+  - 自治体向けにデータ提供する際に必要
+
+- [ ] **プレミアム機能**
+  - 家族への通知頻度カスタマイズ
+  - 過去の健康レポート
+
+- [ ] **シルバーパス連携**
+  - 東京都のIC化（2025年10月〜）に合わせた連携検討
+
+---
+
+## テスト用エンドポイント
+
+```
+GET /test-alert?user_id=LINE_USER_ID
+```
+
+指定したユーザーが48時間無反応だった場合のアラートを手動発火。
+本人と登録された家族の両方にメッセージが届く。
+
+---
+
+## データベース構造（Supabase）
+
+### profiles
+| カラム | 型 | 説明 |
+|--------|-----|------|
+| line_user_id | TEXT (PK) | LINE ユーザーID |
+| display_name | TEXT | LINE表示名 |
+| last_active_at | TIMESTAMPTZ | 最終活動日時 |
+| streak_count | INTEGER | 連続記録日数 |
+| emergency_email | TEXT | 緊急連絡先メール（未使用） |
+| emergency_line_user_id | TEXT | 見守り家族のLINE ID |
+| pairing_code | TEXT | ペアリング用一時コード |
+| status | TEXT | green / yellow / red |
+
+### activity_logs
+| カラム | 型 | 説明 |
+|--------|-----|------|
+| id | UUID (PK) | ログID |
+| line_user_id | TEXT (FK) | LINE ユーザーID |
+| action_type | TEXT | went_out / stayed_home |
+| created_at | TIMESTAMPTZ | 記録日時 |
+
+### mood_logs
+| カラム | 型 | 説明 |
+|--------|-----|------|
+| id | UUID (PK) | ログID |
+| from_user_id | TEXT (FK) | 送信者のLINE ID |
+| to_user_id | TEXT (FK) | 受信者のLINE ID |
+| mood | TEXT | good / normal / tired |
+| created_at | TIMESTAMPTZ | 送信日時 |
+
+---
+
+## 48時間無反応検知ロジック
+
+1. Cronが毎時0分に実行
+2. `last_active_at < 24時間前` かつ `status = green` → リマインド送信、status を yellow に
+3. `last_active_at < 48時間前` かつ `status in (green, yellow)` → 緊急通知送信、status を red に、家族にもLINE通知
+
+---
+
+## ビジネスモデル案 💰
+
+### 課金軸
+
+| 機能 | 無料 | 有料（月額300〜500円） |
+|------|------|----------------------|
+| 見守り家族登録 | 1人 | 複数人 |
+| 通知方法 | LINEのみ | LINE + メール + 電話 |
+| 緊急時対応 | 家族に通知のみ | 運営が電話確認 |
+| 履歴閲覧 | 直近7日 | 全期間 + レポート |
+
+### 「家族がいない人」向けサービス（重要）
+
+**本当のペインポイント**: 独居老人で見守ってくれる家族がいない
+
+- 運営（またはAI）を緊急連絡先として登録可能に
+- 48時間無反応 → 運営から電話確認 or AI音声通話
+- 技術: Twilio + OpenAI Realtime API で実現可能
+- これ自体を月額課金の目玉機能にできる
+
+### ターゲット別展開
+
+**B2C（個人向け）**
+- 基本無料、プレミアム月額300〜500円
+- 家族がいる人: 複数人登録、メール通知
+- 家族がいない人: 運営見守りプラン
+
+**B2G（自治体向け）**
+- 孤独死対策予算、フレイル予防予算で導入
+- 自治体がまとめて契約、住民に無料提供
+- 匿名化データを自治体にフィードバック（外出率、アクティブ率など）
+
+---
+
+## 注意事項
+
+- LINE Push APIは課金対象。Reply APIは無料。
+- 基本はリッチメニュー（ユーザーが押す→Reply）で動作させ、Push は24h/48hアラートと気分送信のみ。
+- 気分送信は1回につきPush 2通（家族への通知 + 返信時の高齢者への通知）
+- 本番URL: https://odekake-check.weezer-and-you.workers.dev

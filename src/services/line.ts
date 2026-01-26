@@ -30,12 +30,29 @@ export async function verifySignature(
   return signature === expectedSignature;
 }
 
+// クイックリプライアイテムの型
+export interface QuickReplyItem {
+  type: 'action';
+  action: {
+    type: 'postback';
+    label: string;
+    data: string;
+    displayText?: string;
+  };
+}
+
 // リプライメッセージを送信
 export async function replyMessage(
   env: Env,
   replyToken: string,
-  text: string
+  text: string,
+  quickReply?: QuickReplyItem[]
 ): Promise<void> {
+  const message: Record<string, unknown> = { type: 'text', text };
+  if (quickReply && quickReply.length > 0) {
+    message.quickReply = { items: quickReply };
+  }
+
   const response = await fetch(`${LINE_API_BASE}/bot/message/reply`, {
     method: 'POST',
     headers: {
@@ -44,7 +61,7 @@ export async function replyMessage(
     },
     body: JSON.stringify({
       replyToken,
-      messages: [{ type: 'text', text }],
+      messages: [message],
     }),
   });
 
@@ -59,8 +76,14 @@ export async function replyMessage(
 export async function pushMessage(
   env: Env,
   userId: string,
-  text: string
+  text: string,
+  quickReply?: QuickReplyItem[]
 ): Promise<void> {
+  const message: Record<string, unknown> = { type: 'text', text };
+  if (quickReply && quickReply.length > 0) {
+    message.quickReply = { items: quickReply };
+  }
+
   const response = await fetch(`${LINE_API_BASE}/bot/message/push`, {
     method: 'POST',
     headers: {
@@ -69,7 +92,7 @@ export async function pushMessage(
     },
     body: JSON.stringify({
       to: userId,
-      messages: [{ type: 'text', text }],
+      messages: [message],
     }),
   });
 

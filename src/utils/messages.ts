@@ -1,3 +1,5 @@
+import { MoodType, MOOD_EMOJI, MOOD_LABEL } from '../types';
+
 // メッセージテンプレート定義
 
 // 外出記録時の褒めメッセージ（ランダムで選択）
@@ -72,4 +74,42 @@ export function getEmergency48hMessage(): string {
 // ウェルカムメッセージを取得
 export function getWelcomeMessage(): string {
   return WELCOME_MESSAGE;
+}
+
+// 気分を聞くメッセージ
+export function getAskMoodMessage(): string {
+  return '今日の気分はどうですか？\n家族に伝えますね 💌';
+}
+
+// 気分を送った後のメッセージ
+export function getMoodSentMessage(mood: MoodType): string {
+  return `${MOOD_EMOJI[mood]} 気分を家族に送りました！`;
+}
+
+// 気分を受け取った時のメッセージ（家族側）
+export function getMoodReceivedMessage(
+  senderName: string | null,
+  mood: MoodType
+): string {
+  const name = senderName || 'ご家族';
+  return `💌 ${name}さんから気分が届きました\n\n${MOOD_EMOJI[mood]} 「${MOOD_LABEL[mood]}」\n\n気持ちを返してあげましょう！`;
+}
+
+// 気分の返事を送った後のメッセージ
+export function getMoodReplySentMessage(mood: MoodType): string {
+  return `${MOOD_EMOJI[mood]} 気持ちを送りました！`;
+}
+
+// 気分の返事を受け取った時のメッセージ（高齢者側）
+export function getMoodReplyReceivedMessage(
+  senderName: string | null,
+  mood: MoodType
+): string {
+  const name = senderName || '家族';
+  return `💌 ${name}さんから気持ちが届きました！\n\n${MOOD_EMOJI[mood]} 「${MOOD_LABEL[mood]}」`;
+}
+
+// 家族が未登録の場合のメッセージ
+export function getNoFamilyMessage(): string {
+  return '見守り家族がまだ登録されていません。\n\n「家族登録」と送信して、\nコードを家族に伝えてくださいね。';
 }

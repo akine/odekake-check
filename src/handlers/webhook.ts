@@ -1,17 +1,71 @@
 import { Hono } from 'hono';
-import type { Env, LineWebhookBody, PostbackEvent, FollowEvent, MessageEvent, PostbackAction } from '../types';
-import { verifySignature, replyMessage, getLineProfile } from '../services/line';
+import type { Env, LineWebhookBody, PostbackEvent, FollowEvent, MessageEvent, PostbackAction, MoodType } from '../types';
+import { MOOD_EMOJI } from '../types';
+import { verifySignature, replyMessage, getLineProfile, pushMessage, QuickReplyItem } from '../services/line';
 import {
   createSupabaseClient,
   getProfile,
   createProfile,
   recordActivity,
+  generatePairingCode,
+  findUserByPairingCode,
+  linkFamilyMember,
+  recordMood,
+  getWatchedUser,
 } from '../services/supabase';
 import {
   getWentOutMessage,
   getStayedHomeMessage,
   getWelcomeMessage,
+  getAskMoodMessage,
+  getMoodSentMessage,
+  getMoodReceivedMessage,
+  getMoodReplySentMessage,
+  getMoodReplyReceivedMessage,
+  getNoFamilyMessage,
 } from '../utils/messages';
+
+// 気分選択用クイックリプライを生成
+function getMoodQuickReply(isReply: boolean = false): QuickReplyItem[] {
+  const prefix = isReply ? 'reply_' : '';
+  return [
+    {
+      type: 'action',
+      action: {
+        type: 'postback',
+        label: `${MOOD_EMOJI.good} 元気`,
+        data: `action=${prefix}mood_good`,
+        displayText: `${MOOD_EMOJI.good} 元気`,
+      },
+    },
+    {
+      type: 'action',
+      action: {
+        type: 'postback',
+        label: `${MOOD_EMOJI.normal} ふつう`,
+        data: `action=${prefix}mood_normal`,
+        displayText: `${MOOD_EMOJI.normal} ふつう`,
+      },
+    },
+    {
+      type: 'action',
+      action: {
+        type: 'postback',
+        label: `${MOOD_EMOJI.tired} 疲れた`,
+        data: `action=${prefix}mood_tired`,
+        displayText: `${MOOD_EMOJI.tired} 疲れた`,
+      },
+    },
+  ];
+}
+
+// postback dataから気分を抽出
+function extractMoodFromAction(action: string): MoodType | null {
+  if (action.includes('mood_good')) return 'good';
+  if (action.includes('mood_normal')) return 'normal';
+  if (action.includes('mood_tired')) return 'tired';
+  return null;
+}
 
 const webhook = new Hono<{ Bindings: Env }>();
 
@@ -47,7 +101,7 @@ webhook.post('/webhook', async (c) => {
           await handleFollow(c.env, supabase, event as FollowEvent);
           break;
         default:
-          console.log(`Unhandled event type: ${event.type}`);
+          console.log(`Unhandled event type: ${(event as { type: string }).type}`);
       }
     } catch (error) {
       console.error('Error handling event:', error);
@@ -82,10 +136,46 @@ async function handleMessage(
   // テキストに応じて処理を分岐
   if (text === '外出' || text.includes('外に出た')) {
     const { profile: updatedProfile } = await recordActivity(supabase, userId, 'went_out');
-    replyText = getWentOutMessage(updatedProfile.streak_count);
+    const baseMessage = getWentOutMessage(updatedProfile.streak_count);
+
+    // 家族が登録されている場合は気分を聞く
+    if (profile.emergency_line_user_id) {
+      const message = `${baseMessage}\n\n${getAskMoodMessage()}`;
+      await replyMessage(env, event.replyToken, message, getMoodQuickReply(false));
+      return;
+    }
+    replyText = baseMessage;
   } else if (text === '在宅' || text.includes('家で元気')) {
     await recordActivity(supabase, userId, 'stayed_home');
-    replyText = getStayedHomeMessage();
+    const baseMessage = getStayedHomeMessage();
+
+    // 家族が登録されている場合は気分を聞く
+    if (profile.emergency_line_user_id) {
+      const message = `${baseMessage}\n\n${getAskMoodMessage()}`;
+      await replyMessage(env, event.replyToken, message, getMoodQuickReply(false));
+      return;
+    }
+    replyText = baseMessage;
+  } else if (text === '家族登録') {
+    // ペアリングコードを発行
+    const code = await generatePairingCode(supabase, userId);
+    replyText = `🔗 家族登録用コード\n\n【 ${code} 】\n\nこのコードを見守ってくれる家族に伝えてください。\n\n家族の方は、このBotを友だち追加して\n「見守り ${code}」\nと送信してください。`;
+  } else if (text.startsWith('見守り ') || text.startsWith('見守り')) {
+    // ペアリングコードで家族登録
+    const code = text.replace(/^見守り\s*/, '').trim();
+    if (!code || code.length !== 6) {
+      replyText = '6桁のコードを入力してください。\n例：見守り 123456';
+    } else {
+      const targetUser = await findUserByPairingCode(supabase, code);
+      if (!targetUser) {
+        replyText = 'コードが見つかりません。\n有効期限が切れているか、コードが間違っている可能性があります。';
+      } else if (targetUser.line_user_id === userId) {
+        replyText = '自分自身を見守り対象にすることはできません。';
+      } else {
+        await linkFamilyMember(supabase, targetUser.line_user_id, userId);
+        replyText = `✅ 登録完了！\n\n${targetUser.display_name || 'ユーザー'}さんの見守り登録が完了しました。\n\n48時間以上反応がない場合、あなたに通知が届きます。`;
+      }
+    }
   } else {
     // 未対応のテキストは無視（または案内メッセージ）
     replyText = '下のメニューボタンをタップしてね 👇';
@@ -116,29 +206,67 @@ async function handlePostback(
     profile = await createProfile(supabase, userId, lineProfile?.displayName || null);
   }
 
-  let replyText: string;
+  // 外出/在宅の処理
+  if (action === 'out' || action === 'home') {
+    const actionType = action === 'out' ? 'went_out' : 'stayed_home';
+    const { profile: updatedProfile } = await recordActivity(supabase, userId, actionType);
 
-  switch (action) {
-    case 'out': {
-      const { profile: updatedProfile, isNewStreak } = await recordActivity(
-        supabase,
-        userId,
-        'went_out'
-      );
-      replyText = getWentOutMessage(updatedProfile.streak_count);
-      break;
+    const baseMessage = action === 'out'
+      ? getWentOutMessage(updatedProfile.streak_count)
+      : getStayedHomeMessage();
+
+    // 家族が登録されている場合は気分を聞く
+    if (profile.emergency_line_user_id) {
+      const message = `${baseMessage}\n\n${getAskMoodMessage()}`;
+      await replyMessage(env, event.replyToken, message, getMoodQuickReply(false));
+    } else {
+      await replyMessage(env, event.replyToken, baseMessage);
     }
-    case 'home': {
-      await recordActivity(supabase, userId, 'stayed_home');
-      replyText = getStayedHomeMessage();
-      break;
-    }
-    default:
-      console.log(`Unknown action: ${action}`);
-      return;
+    return;
   }
 
-  await replyMessage(env, event.replyToken, replyText);
+  // 気分選択の処理（高齢者 → 家族）
+  const mood = extractMoodFromAction(action);
+  if (mood && !action.startsWith('reply_')) {
+    if (!profile.emergency_line_user_id) {
+      await replyMessage(env, event.replyToken, getNoFamilyMessage());
+      return;
+    }
+
+    // 気分を記録
+    await recordMood(supabase, userId, profile.emergency_line_user_id, mood);
+
+    // 送信者に確認メッセージ
+    await replyMessage(env, event.replyToken, getMoodSentMessage(mood));
+
+    // 家族にPush通知（気持ちを返すボタン付き）
+    const familyMessage = getMoodReceivedMessage(profile.display_name, mood);
+    await pushMessage(env, profile.emergency_line_user_id, familyMessage, getMoodQuickReply(true));
+    return;
+  }
+
+  // 気分の返信処理（家族 → 高齢者）
+  if (mood && action.startsWith('reply_')) {
+    // この家族が見守っている高齢者を取得
+    const watchedUser = await getWatchedUser(supabase, userId);
+    if (!watchedUser) {
+      await replyMessage(env, event.replyToken, '見守り対象の方が見つかりませんでした。');
+      return;
+    }
+
+    // 気分を記録
+    await recordMood(supabase, userId, watchedUser.line_user_id, mood);
+
+    // 家族に確認メッセージ
+    await replyMessage(env, event.replyToken, getMoodReplySentMessage(mood));
+
+    // 高齢者にPush通知
+    const elderMessage = getMoodReplyReceivedMessage(profile.display_name, mood);
+    await pushMessage(env, watchedUser.line_user_id, elderMessage);
+    return;
+  }
+
+  console.log(`Unknown action: ${action}`);
 }
 
 // Followイベント処理（友だち追加）
