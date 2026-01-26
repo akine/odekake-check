@@ -54,13 +54,20 @@ async function send48hEmergencyAlerts(
 
   for (const user of inactiveUsers) {
     try {
-      // 緊急確認メッセージを送信
+      // 緊急確認メッセージを本人に送信
       await pushMessage(env, user.line_user_id, getEmergency48hMessage());
 
       // ステータスを red に更新
       await updateUserStatus(supabase, user.line_user_id, 'red');
 
-      // 外部Webhookに緊急通知
+      // 家族のLINEに緊急通知を送信
+      if (user.emergency_line_user_id) {
+        const familyMessage = `⚠️【見守りアラート】\n\nあなたが見守り登録している\n「${user.display_name || 'ご家族'}」さんから\n48時間以上おでかけチェックへの\n反応がありません。\n\n直接連絡を取って\n安否確認をお願いします。`;
+        await pushMessage(env, user.emergency_line_user_id, familyMessage);
+        console.log(`Sent family alert to: ${user.emergency_line_user_id}`);
+      }
+
+      // 外部Webhookにも通知（設定されている場合）
       await sendEmergencyWebhook(
         env,
         user.line_user_id,
