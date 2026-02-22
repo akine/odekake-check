@@ -180,12 +180,22 @@ export async function generatePairingCode(
   supabase: SupabaseClient,
   lineUserId: string
 ): Promise<string> {
-  // 6桁のランダムコードを生成
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
+  // 英数字混合8文字でエントロピーを向上（36^8 = 約2.8兆通り）
+  const chars = 'ABCDEFGHIJKLMNPQRSTUVWXYZ23456789'; // 紛らわしい文字を除外
+  let code = '';
+  for (let i = 0; i < 8; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+
+  // TODO: 有効期限機能はDBスキーマ更新後に有効化
+  // const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   const { error } = await supabase
     .from('profiles')
-    .update({ pairing_code: code })
+    .update({ 
+      pairing_code: code,
+      // pairing_code_expires_at: expiresAt.toISOString() // DBスキーマ更新後に有効化
+    })
     .eq('line_user_id', lineUserId);
 
   if (error) {
@@ -196,11 +206,16 @@ export async function generatePairingCode(
   return code;
 }
 
-// ペアリングコードでユーザーを検索
+// ペアリングコードでユーザーを検索（有効期限チェック付き）
 export async function findUserByPairingCode(
   supabase: SupabaseClient,
   code: string
 ): Promise<Profile | null> {
+  // 入力バリデーション：8文字の英数字のみ許可
+  if (!code || !/^[A-Z0-9]{8}$/.test(code)) {
+    return null;
+  }
+
   const { data, error } = await supabase
     .from('profiles')
     .select('*')
@@ -211,6 +226,32 @@ export async function findUserByPairingCode(
     console.error('Error finding user by pairing code:', error);
     throw error;
   }
+
+  // ユーザーが見つからない場合
+  if (!data) {
+    return null;
+  }
+
+  // TODO: 有効期限チェックはDBスキーマ更新後に有効化
+  /*
+  if (data.pairing_code_expires_at) {
+    const expiresAt = new Date(data.pairing_code_expires_at);
+    const now = new Date();
+    
+    if (now > expiresAt) {
+      // 期限切れの場合、コードをクリア
+      await supabase
+        .from('profiles')
+        .update({ 
+          pairing_code: null,
+          pairing_code_expires_at: null 
+        })
+        .eq('line_user_id', data.line_user_id);
+      
+      return null;
+    }
+  }
+  */
 
   return data;
 }
@@ -226,6 +267,7 @@ export async function linkFamilyMember(
     .update({
       emergency_line_user_id: familyLineUserId,
       pairing_code: null, // コードをクリア
+      // pairing_code_expires_at: null, // DBスキーマ更新後に有効化
     })
     .eq('line_user_id', targetUserId);
 

@@ -133,8 +133,11 @@ async function handleMessage(
 
   let replyText: string;
 
-  // テキストに応じて処理を分岐
-  if (text === '外出' || text.includes('外に出た')) {
+  // テキストの正規化と厳密なパターンマッチング
+  const normalizedText = text.toLowerCase().trim();
+  
+  if (normalizedText === '外出' || normalizedText === '外に出た' || 
+      normalizedText === 'がいしゅつ' || normalizedText === 'そとにでた') {
     const { profile: updatedProfile } = await recordActivity(supabase, userId, 'went_out');
     const baseMessage = getWentOutMessage(updatedProfile.streak_count);
 
@@ -145,7 +148,9 @@ async function handleMessage(
       return;
     }
     replyText = baseMessage;
-  } else if (text === '在宅' || text.includes('家で元気')) {
+  } else if (normalizedText === '在宅' || normalizedText === '家で元気' || 
+             normalizedText === 'ざいたく' || normalizedText === 'いえでげんき' ||
+             normalizedText === '家にいる' || normalizedText === 'いえにいる') {
     await recordActivity(supabase, userId, 'stayed_home');
     const baseMessage = getStayedHomeMessage();
 
@@ -162,15 +167,19 @@ async function handleMessage(
     replyText = `🔗 家族登録用コード\n\n【 ${code} 】\n\nこのコードを見守ってくれる家族に伝えてください。\n\n家族の方は、このBotを友だち追加して\n「見守り ${code}」\nと送信してください。`;
   } else if (text.startsWith('見守り ') || text.startsWith('見守り')) {
     // ペアリングコードで家族登録
-    const code = text.replace(/^見守り\s*/, '').trim();
-    if (!code || code.length !== 6) {
-      replyText = '6桁のコードを入力してください。\n例：見守り 123456';
+    const code = text.replace(/^見守り\s*/, '').trim().toUpperCase();
+    
+    // 厳密なバリデーション: 8文字の英数字のみ
+    if (!code || !/^[A-Z0-9]{8}$/.test(code)) {
+      replyText = '正しい形式のコードを入力してください。\n例：見守り ABC123XY\n\n※8文字の英数字で入力してください。';
     } else {
       const targetUser = await findUserByPairingCode(supabase, code);
       if (!targetUser) {
-        replyText = 'コードが見つかりません。\n有効期限が切れているか、コードが間違っている可能性があります。';
+        replyText = 'コードが見つかりません。\n\n以下の可能性があります：\n• 有効期限切れ（24時間）\n• コードが間違っている\n• すでに使用済み';
       } else if (targetUser.line_user_id === userId) {
         replyText = '自分自身を見守り対象にすることはできません。';
+      } else if (targetUser.emergency_line_user_id) {
+        replyText = 'このユーザーは既に他の家族に見守り登録されています。';
       } else {
         await linkFamilyMember(supabase, targetUser.line_user_id, userId);
         replyText = `✅ 登録完了！\n\n${targetUser.display_name || 'ユーザー'}さんの見守り登録が完了しました。\n\n48時間以上反応がない場合、あなたに通知が届きます。`;

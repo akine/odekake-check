@@ -5,6 +5,9 @@ export interface Env {
   SUPABASE_URL: string;
   SUPABASE_ANON_KEY: string;
   EMERGENCY_WEBHOOK_URL: string;
+  EMERGENCY_WEBHOOK_SECRET?: string; // 外部Webhook認証用シークレット
+  ADMIN_SECRET?: string; // テストアラート用管理者認証
+  ENVIRONMENT?: string; // 本番/開発環境の識別
 }
 
 // Supabase テーブル型定義
@@ -33,6 +36,7 @@ export interface Profile {
   emergency_email: string | null;
   emergency_line_user_id: string | null;
   pairing_code: string | null;
+  pairing_code_expires_at?: string | null; // TODO: DBスキーマに追加する必要があります
   status: UserStatus;
 }
 
