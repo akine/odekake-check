@@ -1,77 +1,79 @@
-# CLAUDE.md - おでかけチェック
+# CLAUDE.md - Odekake Check
 
-## プロジェクト概要
+## Overview
 
-離れているふたりが、今日も元気だよと伝え合うための LINE Bot。
+A LINE bot for two people who are apart, so they can tell each other they're okay today.
 
-**コンセプト**: 「元気？」と聞くために言葉をひねり出さなくていい。
-ボタンひとつで今日のことが相手に届き、気持ちが返ってくる。
+**The idea**: you shouldn't have to compose a message just to say you're fine.
+One tap sends today to the other person, and something comes back.
 
-**いちばん大事な制約**: これはチャットアプリではない。
-LINE 本体がすぐ隣にある以上、ここの価値は「開いて・押して・閉じる」が5秒で終わること。
-自由テキストの中継や会話機能は足さない。
+**The constraint that matters most**: this is not a chat app. LINE itself is right
+there, so the whole value here is that opening it, tapping, and closing takes five
+seconds. Don't add free-text relaying or conversation features.
 
-> **経緯**: もともとは高齢者向けの安否確認 Bot として作った（中国の「Demumu」着想）。
-> 実際にはふたりで使われているので、2026-09-08 に
-> ふたり用として全面的に作り直した。安否確認の仕組み（報告・48h沈黙・声かけ）は
-> そのまま残っていて、意味づけと文言だけが変わっている。
-> 高齢者向けの事業プランは末尾に「旧路線」として残してある。
+> **History**: originally built as a safety-check bot for elderly users (inspired by
+> the Chinese app "Demumu"). It's actually used by two people, so on 2026-09-08 it was
+> reworked around that. The safety-check machinery (check-ins, 48h silence, nudges) is
+> still there; only the meaning and the wording changed. The elderly-market business
+> plan is kept at the bottom under "Previous direction".
 
 ---
 
-## 技術スタック
+## Stack
 
 - **Backend**: Hono on Cloudflare Workers (TypeScript)
 - **Database**: Supabase (PostgreSQL)
-- **Scheduler**: Cloudflare Workers Cron Triggers (毎時0分)
-- **Frontend**: LINE Messaging API (リッチメニュー駆動)
+- **Scheduler**: Cloudflare Workers Cron Triggers (hourly, on the hour)
+- **Frontend**: LINE Messaging API (rich-menu driven)
 
 ---
 
-## 開発コマンド
+## Commands
 
 ```bash
-npx wrangler dev        # ローカル開発
+npx wrangler dev        # local dev
 npm test                # vitest
-npx tsc --noEmit        # 型チェック
-npx wrangler deploy     # デプロイ
-npx wrangler tail       # ログ確認（リアルタイム）
+npm run typecheck       # tsc --noEmit
+npx wrangler deploy     # deploy
+npx wrangler tail       # live logs
 
-# シークレット設定
 npx wrangler secret put LINE_CHANNEL_SECRET
 npx wrangler secret put LINE_CHANNEL_ACCESS_TOKEN
 npx wrangler secret put SUPABASE_URL
 npx wrangler secret put SUPABASE_ANON_KEY
-npx wrangler secret put EMERGENCY_WEBHOOK_URL  # 未設定でもOK
+npx wrangler secret put EMERGENCY_WEBHOOK_URL  # optional
 ```
 
 ---
 
-## 触るときの掟
+## Rules for changing this
 
-| ルール | 理由 |
+| Rule | Why |
 |---|---|
-| postback の `action` 文字列（`out` `home` `mood_*` `reply_mood_*`）を変えない | リッチメニューと、すでに相手のトーク画面に残っているボタンに焼き込まれている。ラベルは自由に変えてよい |
-| `WENT_OUT_WORDS` / `STAYED_HOME_WORDS` から旧ラベルを消さない | リッチメニューは **postback ではなくテキストメッセージ** を送る設定。取りこぼすと報告そのものが死ぬ |
-| 気持ちの種類は `src/types/index.ts` の `MOOD_EMOJI` が正 | DB の CHECK 制約は外した。追加は TS だけで完結する |
-| 文言に人の名前を書かない | 表示名は LINE プロフィールから実行時に取る |
-| 日付の境界は JST | Workers は UTC で動く。必ず `src/utils/time.ts` を通す |
-| 相手側への「まだ今日押してないよ」通知は足さない | 見守りであって愛情ではない。相手への通知は48h沈黙のときだけ |
+| Never change the postback `action` strings (`out`, `home`, `mood_*`, `reply_mood_*`) | They're baked into the rich menu and into buttons still sitting in delivered messages. Labels are free to change |
+| Never remove old wordings from the match lists in `src/utils/commands.ts` | The rich menu sends **plain text, not postbacks**. Dropping a string kills reporting outright — it has happened once |
+| Mood values live in `MOOD_EMOJI` in `src/types/index.ts` | The database CHECK constraint was dropped. Adding a mood is a TypeScript-only change |
+| Never hardcode a person's name | Display names come from the LINE profile at runtime. This repo is public |
+| Day boundaries are JST | Workers run in UTC. Always go through `src/utils/time.ts` |
+| Don't notify someone that their partner hasn't checked in yet | That's surveillance, not affection. The partner is only told after 48 hours of silence |
 
 ---
 
-## 機能
+## Features
 
-### 報告
-リッチメニュー →「おでかけ」/「おうち」。どちらも連続日数にカウントされる。
-大事なのは外に出たことではなく、今日も一声かけたこと。
+### Check-in
+Rich menu → "おでかけ" / "おうち". Both count toward the streak. What matters isn't
+going outside, it's having said something today.
 
-### 気持ちを送る
-報告のあとにクイックリプライで出る。相手には Push で届き、その場で返せる。
-**返事にもボタンが付くので、何度でも投げ合える。** 止めるのは人間の指なので、
-機械的なループにはならない。1往復ごとに Push 1通かかる。
+Matching strips emoji, punctuation and whitespace first, so a restyled menu label
+(`外に出た！🌸`) still matches. Text that matches nothing is logged.
 
-| value | 表示 |
+### Moods
+Offered as a quick reply after a check-in. Pushed to the partner, who can reply in
+place. **Replies carry buttons too, so moods can be volleyed indefinitely.** A human
+finger stops it, so there's no machine loop. Each volley costs one Push.
+
+| value | shown as |
 |---|---|
 | `love` | ❤️ 大好き |
 | `miss` | 🥺 会いたい |
@@ -79,202 +81,213 @@ npx wrangler secret put EMERGENCY_WEBHOOK_URL  # 未設定でもOK
 | `thanks` | 🙏 ありがとう |
 | `tired` | 😫 つかれた |
 | `sleepy` | 😴 ねむい |
-| `normal` | 😐 ふつう（過去ログ表示用。ボタンには出さない） |
+| `normal` | 😐 ふつう (kept for old logs; not offered as a button) |
 
-### 「どう？」
-相手の最後の報告を **経過時間** で返す（「今日の昼 14:02 に おでかけ 🚶」）。
-色や信号ではなく時間で見せるのが肝。離れている相手について知りたいのは
-「元気か」ではなく「いつ、こっちを思い出したか」だから。
-届いた気持ち・こちらから送った気持ち・ふたりの連続日数も並ぶ。
+### `どう？`
+Returns the partner's last check-in as **elapsed time** ("今日の昼 14:02 に おでかけ 🚶").
+Showing time rather than a colour or a traffic light is the point: what you want to know
+about someone far away isn't whether they're alive, it's when they last thought of you.
+Moods in both directions and both streaks are shown too.
 
-### ペア登録
-`ペア` → 8桁コード（24時間有効）→ 相手が `ペア ABC23XYZ`。
-**双方向にリンクされる。** 旧実装は片方向で、コードを入力した側の報告が
-相手に届かなかった。`ensureMutualLink()` が報告のたびに古いペアを黙って直す。
+### Pairing
+`ペア` → 8-character code (valid 24h) → the other person sends `ペア ABC23XYZ`.
+**The link is bidirectional.** The old implementation was one-way, so check-ins from
+whoever entered the code never reached anyone. `ensureMutualLink()` repairs old pairs
+from either side on the next tap. When exactly two profiles exist it also pairs them
+automatically, so no code needs to be exchanged at all.
 
-### そっと声をかける（Cron）
-- 24時間あいた → 本人にだけリマインド、status を yellow に
-- 48時間あいた → 本人と相手の両方に。責める言い方はしない。status を red に
+### Nudges (cron)
+- 24h of silence → the person themselves only; status set to yellow
+- 48h of silence → both of them. Never phrased as blame. Status set to red
 
 ---
 
-## ファイル構成
+## Layout
 
 ```
 src/
-  index.ts              ヘルスチェック / test-alert / Cron エントリ
+  index.ts              health check / test-alert / cron entry
   handlers/
-    webhook.ts          LINE イベントの入口。報告・気持ち・ペア・「どう？」
-    cron.ts             24h / 48h の声かけ
+    webhook.ts          LINE event entry point
+    cron.ts             24h / 48h nudges
   services/
-    line.ts             LINE API（署名検証・reply・push）
-    supabase.ts         DB アクセス
+    line.ts             LINE API (signature check, reply, push)
+    supabase.ts         database access
   utils/
-    messages.ts         文言はぜんぶここ。他所に文字列を散らかさない
-    streak.ts           連続日数の計算（純関数）
-    time.ts             JST の日付境界・経過時間の日本語化（純関数）
-  types/index.ts        MoodType / MOOD_EMOJI / postback の型
-test/                   streak / time / messages の vitest
-supabase/migrations/    Supabase SQL Editor で手で流す
+    messages.ts         all user-facing copy lives here (in Japanese)
+    commands.ts         text classification (pure)
+    streak.ts           streak arithmetic (pure)
+    time.ts             JST day boundaries, elapsed time in Japanese (pure)
+  types/index.ts        MoodType / MOOD_EMOJI / postback types
+test/                   vitest over the pure modules
+supabase/migrations/    run by hand in the Supabase SQL editor
 ```
 
-`utils/streak.ts` と `utils/time.ts` は副作用のない純関数にしてある。
-ロジックを足すときはここに置いてテストを書く。
+`commands.ts`, `streak.ts` and `time.ts` are side-effect free. Put new logic there and
+write a test for it.
 
 ---
 
-## データベース構造（Supabase）
+## Schema (Supabase)
 
 ### profiles
-| カラム | 型 | 説明 |
+| Column | Type | Notes |
 |--------|-----|------|
-| line_user_id | TEXT (PK) | LINE ユーザーID |
-| display_name | TEXT | LINE表示名 |
-| last_active_at | TIMESTAMPTZ | 最終報告日時 |
-| streak_count | INTEGER | 連続日数（JST基準・1日1回まで加算） |
-| emergency_email | TEXT | 未使用 |
-| emergency_line_user_id | TEXT | **ペアの相手。双方向に入る** |
-| pairing_code | TEXT | ペア登録用の一時コード |
-| pairing_code_expires_at | TIMESTAMPTZ | コードの期限（24時間） |
-| status | TEXT | green / yellow / red（Cron の内部状態。UIには出さない） |
+| line_user_id | TEXT (PK) | LINE user ID |
+| display_name | TEXT | LINE display name |
+| last_active_at | TIMESTAMPTZ | Last check-in |
+| streak_count | INTEGER | Consecutive days (JST, at most +1 per day) |
+| emergency_email | TEXT | Unused |
+| emergency_line_user_id | TEXT | **The partner. Written in both directions** |
+| pairing_code | TEXT | Temporary pairing code |
+| pairing_code_expires_at | TIMESTAMPTZ | Code expiry (24h) |
+| status | TEXT | green / yellow / red — cron's internal state, never shown in the UI |
 
 ### activity_logs
-| カラム | 型 | 説明 |
+| Column | Type | Notes |
 |--------|-----|------|
-| id | UUID (PK) | ログID |
-| line_user_id | TEXT (FK) | LINE ユーザーID |
+| id | UUID (PK) | |
+| line_user_id | TEXT (FK) | |
 | action_type | TEXT | went_out / stayed_home |
-| created_at | TIMESTAMPTZ | 記録日時 |
+| created_at | TIMESTAMPTZ | |
 
 ### mood_logs
-| カラム | 型 | 説明 |
+| Column | Type | Notes |
 |--------|-----|------|
-| id | UUID (PK) | ログID |
-| from_user_id | TEXT (FK) | 送信者のLINE ID |
-| to_user_id | TEXT (FK) | 受信者のLINE ID |
-| mood | TEXT | **CHECK 制約なし。** 種類は TS 側が正 |
-| created_at | TIMESTAMPTZ | 送信日時 |
+| id | UUID (PK) | |
+| from_user_id | TEXT (FK) | |
+| to_user_id | TEXT (FK) | |
+| mood | TEXT | **No CHECK constraint.** TypeScript is the source of truth |
+| created_at | TIMESTAMPTZ | |
 
 ---
 
-## デプロイ手順（順序を守る）
+## Deploying (order matters)
 
-1. `supabase/migrations/001_couple_mode.sql` を Supabase SQL Editor で実行
-2. `npm test && npx tsc --noEmit`
+1. Run `supabase/migrations/001_couple_mode.sql` in the Supabase SQL editor
+2. `npm test && npm run typecheck`
 3. `npx wrangler deploy`
 
-**1 を飛ばして 3 をやると、新しい気持ちを押した瞬間に CHECK 制約で
-INSERT が落ちて相手に何も届かない。**
+**Skipping step 1 breaks both new moods and `ペア`**: the mood insert fails the CHECK
+constraint, and `generatePairingCode` writes to a column that doesn't exist yet.
 
 ---
 
-## リッチメニュー（LINE Official Account Manager 側の作業）
+## Rich menu (done in LINE Official Account Manager, not in code)
 
-コードからは変えられない。手で直す場合の推奨ラベル:
+Suggested labels if you restyle it:
 
-| いまのラベル | 推奨 | 送るテキスト |
+| Current | Suggested | Text it sends |
 |---|---|---|
-| 外に出た | おでかけ 🚶 | `おでかけ`（`外出` のままでも動く） |
-| 家で元気 | おうち 🏠 | `おうち`（`在宅` のままでも動く） |
-| （なし） | どう？ 👀 | `どう？` |
+| 外に出た！🌸 | おでかけ 🚶 | anything containing `外に出た` or `おでかけ` |
+| (unverified — only the "out" label has been seen in logs) | おうち 🏠 | anything containing `家で元気` or `おうち` |
+| (none) | どう？ 👀 | `どう？` |
 
-送るテキストを変える場合は、必ず `src/handlers/webhook.ts` の
-`WENT_OUT_WORDS` / `STAYED_HOME_WORDS` / `STATUS_WORDS` に入っている文字列にする。
-
----
-
-## 注意事項
-
-- LINE Push API は課金対象。Reply API は無料。
-- 基本はリッチメニュー（押す→Reply）で動かし、Push は 24h/48h の声かけと
-  気持ちの配達だけ。気持ち1往復で Push 2通。
-- 本番URL: https://odekake-check.weezer-and-you.workers.dev
-- `/test-alert` は `ENVIRONMENT !== 'production'` かつ `X-Admin-Token` 必須。
-- `sendEmergencyWebhook` は `EMERGENCY_WEBHOOK_URL` 未設定なら何もしない。使っていない。
+Emoji and punctuation are stripped before matching, so decoration is safe. The bare
+word still has to appear in `src/utils/commands.ts`.
 
 ---
 
-## 開発ログ
+## Notes
 
-### 2026-09-08: ふたり用に全面作り直し
-
-**いちばん効いた修正 — ペアが片方向だった**
-`linkFamilyMember` はコードを発行した側の行にしか相手を書いていなかった。
-そのため入力した側は `emergency_line_user_id` が空で、報告しても気持ちを送っても
-相手に何も届かない。ずっと一方通行だった。
-
-- `linkPartners()` で両方の行を書くように変更
-- `ensureMutualLink()` を追加。報告と「どう？」のたびに呼ばれて、
-  古いペアを黙って直す（何度呼んでも安全）
-- SQL 側にも同じ修復を入れてある（`001_couple_mode.sql` の 3 番）
-
-**連続日数のバグ**
-- 1日に2回報告すると2つ増えていた → JST の日付単位に変更
-- 「おでかけ」しかカウントしていなかった → 「おうち」も数える
-- 判定は `computeNextStreak()` に切り出して純関数化・テスト済み
-- **既存の数値は下げていない**（同日再報告は据え置き、0 のときだけ 1 に上げる）
-
-**文言の全面書き換え**
-「ご家族」「見守り」「安否確認」「〜してくださいね」を全撤去。
-48h の文言は「このまま反応がない場合、ご家族に連絡します」→
-「いそがしいだけならそれでいい。でも、ひとことだけでも届いたらうれしい人がいるよ」。
-`test/messages.test.ts` が旧語彙の再混入を検出する。
-
-**追加**
-- 気持ちを3種から6種に（❤️🥺😊🙏😫😴）。DB の CHECK 制約は撤去
-- 「どう？」で相手のようすを経過時間で見る
-- ペア登録コードの24時間期限を有効化（TODO のまま眠っていた）
-
-**やらないと決めたこと**
-- 相手への「まだ今日押してないよ」通知（監視であって愛情ではない）
-- 自由テキストの中継（LINE がある）
-
-### 2026-01-26: 気分送信機能を実装
-
-外出/在宅報告後に気分を選べるクイックリプライを追加。相手に Push で届き、返せる。
-
-**ハマったポイント**: リッチメニューが postback ではなくテキストを送る設定だった。
-`handlePostback` ではなく `handleMessage` 側に入口を作る必要があった。
-（この性質はいまも同じ。上の「触るときの掟」を参照）
+- LINE's Push API is billed; the Reply API is free. The free plan has been 200 pushes/month —
+  confirm the current allowance in the LINE console before assuming headroom.
+  Pushes are used for the 24h/48h nudges and for delivering moods — one per volley.
+- Production URL: https://odekake-check.weezer-and-you.workers.dev
+- `/test-alert` requires `ENVIRONMENT !== 'production'` and an `X-Admin-Token` header.
+- `sendEmergencyWebhook` does nothing unless `EMERGENCY_WEBHOOK_URL` is set. Unused.
+- `npm run lint` has no ESLint config committed; it fails. Pre-existing.
 
 ---
 
-## 旧路線：高齢者向け見守りサービスとしての事業プラン
+## Log
 
-いまのコードはふたり用の言葉で喋る。以下は当時の検討メモで、**現在の実装とは一致しない**。
-再開するなら文言の分岐（ペアの種類でメッセージを切り替える）から。
+### 2026-09-08: reworked for two people
 
-### 課金軸
+**The bug that mattered — pairing was one-way.**
+`linkFamilyMember` only wrote the partner into the row of whoever generated the code.
+The person who entered it had an empty `emergency_line_user_id`, so nothing they sent —
+check-ins or moods — ever reached anyone. It had been one-way the whole time.
 
-| 機能 | 無料 | 有料（月額300〜500円） |
+- `linkPartners()` writes both rows
+- `ensureMutualLink()` runs on every check-in and on `どう？`, repairing old pairs from
+  either direction, and auto-pairs when exactly two profiles exist. Idempotent
+- The same repair is in `001_couple_mode.sql` (section 3)
+
+**Reporting had been silently dead.**
+The rich menu sends `"外に出た！🌸"` while the handler compared for exact equality with
+`"外に出た"`. Every check-in tap fell through to the fallback message. Matching now
+strips emoji, punctuation and whitespace first, and unmatched text is logged so this
+can't go unnoticed again. Found by tailing logs while tapping the real button.
+
+**Streak arithmetic.**
+- Two check-ins in a day added two → now JST day boundaries
+- Only `went_out` counted → `stayed_home` counts too
+- Extracted into `computeNextStreak()`, pure and tested
+- **Stored values are never lowered** (same-day is a no-op; only 0 is lifted to 1)
+
+**Copy replaced wholesale.**
+Removed every trace of "ご家族" / "見守り" / "安否確認" / the polite elderly register.
+The 48h message went from "we will contact your family if you don't respond" to
+something closer to "busy is fine, but one word would make someone glad".
+`test/messages.test.ts` fails if any of the old vocabulary comes back.
+
+**Added**
+- Moods 3 → 6, with the database CHECK constraint dropped
+- `どう？` for the partner's state as elapsed time
+- Moods can be volleyed back and forth without limit
+- Pairing code expiry, which had been sitting as a TODO
+
+**Deliberately not done**
+- Telling someone their partner hasn't checked in yet (surveillance, not affection)
+- Relaying free text (LINE exists)
+
+### 2026-01-26: moods
+
+Added a quick reply after check-in. Pushed to the partner, who can reply.
+
+**The gotcha**: the rich menu sends text, not postbacks, so the entry point had to be
+`handleMessage`, not `handlePostback`. That's still true — see the rules table above.
+
+---
+
+## Previous direction: elderly monitoring as a business
+
+The code now speaks to two people. What follows is the earlier plan and **does not match
+the current implementation**. Reviving it starts with branching the copy by pair type.
+
+### Where the money was
+
+| Feature | Free | Paid (¥300–500/mo) |
 |------|------|----------------------|
-| 見守り相手の登録 | 1人 | 複数人 |
-| 通知方法 | LINEのみ | LINE + メール + 電話 |
-| 緊急時対応 | 相手に通知のみ | 運営が電話確認 |
-| 履歴閲覧 | 直近7日 | 全期間 + レポート |
+| Registered watchers | 1 | Several |
+| Notification channels | LINE only | LINE + email + phone |
+| On an alert | Notify the watcher | Operator calls to confirm |
+| History | Last 7 days | Everything + reports |
 
-### 「見守る人がいない人」向けサービス
+### For people with nobody to watch them
 
-本当のペインポイントは、独居で見守ってくれる人がいないこと。
+The real pain point is living alone with no family to check in on you.
 
-- 運営（または AI）を緊急連絡先として登録可能に
-- 48時間無反応 → 運営から電話確認 or AI 音声通話
-- 技術: Twilio + OpenAI Realtime API で実現可能
-- これ自体を月額課金の目玉にできる
+- Let the operator (or an AI) be registered as the emergency contact
+- 48h of silence → an operator call or an AI voice call
+- Feasible with Twilio + the OpenAI Realtime API
+- This alone could carry a subscription
 
-### ターゲット別展開
+### Segments
 
-- **B2C**: 基本無料、プレミアム月額300〜500円
-- **B2G**: 孤独死対策・フレイル予防予算で自治体導入、匿名化データを還元
+- **B2C**: free tier, premium at ¥300–500/mo
+- **B2G**: municipalities buying from isolation-prevention budgets, with anonymised
+  activity data fed back to them
 
-### 競合
+### Competitor
 
-**らいみー（株式会社Tri-Arrow）** — 月額1,067円〜、2024年10月全国展開、
-立川市の助成対象機器に認定済み。詳細は `~/notes/articles/limee-vs-odekake-check.md`。
+**Raimy (Tri-Arrow Inc.)** — from ¥1,067/mo, nationwide since October 2024, approved as
+a subsidised device in Tachikawa. Details in `~/notes/articles/limee-vs-odekake-check.md`.
 
-### 旧路線の未実装メモ
+### Unbuilt, from that direction
 
-- 履歴閲覧（LIFF カレンダー）
-- 複数人の見守り対応（`emergency_line_user_id` を配列 or 別テーブルに）
-- ペア解除機能
-- 管理画面（ユーザー一覧、アクティブ率）
+- History view (LIFF calendar)
+- Watching more than one person (`emergency_line_user_id` as an array or a join table)
+- Unpairing
+- Admin dashboard (user list, active rate)

@@ -1,70 +1,76 @@
-# おでかけチェック (Odekake Check)
+# Odekake Check (おでかけチェック)
 
-離れているふたりが、今日も元気だよと伝え合うための LINE Bot。
+A LINE bot for two people who are apart, so they can tell each other they're okay today.
 
-ボタンをひとつ押すと「おでかけ中」か「おうち」が記録され、そのまま気持ちボタンが出る。
-気持ち（❤️大好き / 🥺会いたい / 😊元気 / 🙏ありがとう / 😫つかれた / 😴ねむい）を送ると相手に届き、
-相手はその場で返せる。「どう？」と打てば、相手の最後の報告が経過時間で見られる。
+One tap records "out" or "at home" and brings up the mood buttons. Sending a mood
+(❤️ love / 🥺 miss you / 😊 good / 🙏 thanks / 😫 tired / 😴 sleepy) pushes it to the
+other person, who can volley one straight back. Typing `どう？` shows when they last
+checked in, phrased as elapsed time.
 
-開いて、押して、閉じる。5秒で終わることを守る。チャットは LINE 本体でやればいい。
+Open, tap, close. It has to stay under five seconds. Actual conversation belongs in
+LINE itself.
 
-> **経緯**: もともとは高齢者向けの安否確認ボットとして作った。
-> 実際にはふたりで使われているので、そちらを前提に作り直してある。
-> データ構造（`profiles` / `activity_logs` / `mood_logs`）は当時のまま。
+> **History**: this started as a safety-check bot for elderly users. It's actually
+> used by two people to stay in touch, so it has been reworked around that. The
+> schema (`profiles` / `activity_logs` / `mood_logs`) is unchanged from back then.
 
-## 使い方
+## Usage
 
-| 送るもの | 起きること |
+| Send | What happens |
 |---|---|
-| リッチメニューの「おでかけ」 | 外出を記録 → 気持ちボタンが出る（記録だけでは相手に通知は飛ばない） |
-| リッチメニューの「おうち」 | 在宅を記録 → 気持ちボタンが出る（同上） |
-| `どう？` | 相手の最後の報告・届いた気持ち・ふたりの連続日数 |
-| `ペア` | ペア登録コードを発行（24時間有効） |
-| `ペア ABC23XYZ` | もらったコードでペアになる |
+| Rich menu "おでかけ" | Records going out, then offers the mood buttons (recording alone does not notify the partner) |
+| Rich menu "おうち" | Records staying home, same as above |
+| `どう？` | Partner's last check-in, moods exchanged, both streaks |
+| `ペア` | Issues a pairing code (valid 24 hours) |
+| `ペア ABC23XYZ` | Pairs using a code you were given |
 
-旧バージョンの言い方（`外出` `在宅` `家族登録` `見守り XXXX`）もそのまま通る。
+Older wordings (`外出`, `在宅`, `家族登録`, `見守り XXXX`) still work. Emoji and
+punctuation on menu labels are stripped before matching, so `外に出た！🌸` matches too.
 
-## Tech Stack
+When exactly two profiles exist, the bot pairs them automatically and no code is needed.
+
+## Tech stack
 
 - **Runtime**: Cloudflare Workers
 - **Framework**: Hono (TypeScript)
 - **Database**: Supabase (PostgreSQL)
 - **Messaging**: LINE Messaging API
-- **Scheduler**: Cloudflare Workers Cron Triggers（毎時0分）
+- **Scheduler**: Cloudflare Workers Cron Triggers (hourly, on the hour)
 
 ## Setup
 
 ```bash
 npm install
 
-# 環境変数を設定
+# Secrets
 wrangler secret put LINE_CHANNEL_SECRET
 wrangler secret put LINE_CHANNEL_ACCESS_TOKEN
 wrangler secret put SUPABASE_URL
 wrangler secret put SUPABASE_ANON_KEY
-wrangler secret put EMERGENCY_WEBHOOK_URL  # 未設定でもOK
+wrangler secret put EMERGENCY_WEBHOOK_URL  # optional
 
-# DBマイグレーション（Supabase SQL Editor で実行）
-#   supabase/migrations/001_couple_mode.sql
-# ⚠️ 必ずデプロイより先に実行すること
+# Migration: run supabase/migrations/001_couple_mode.sql in the Supabase SQL editor.
+# It must run BEFORE deploying.
 
-# デプロイ
 npm run deploy
 ```
 
 ## Development
 
 ```bash
-npm run dev    # ローカル開発サーバー
-npm run build  # 型チェック
-npm test       # テスト（vitest）
-npm run lint   # Lint
+npm run dev        # local dev server
+npm test           # vitest
+npm run typecheck  # tsc --noEmit
+npm run lint       # eslint (no config committed yet)
 ```
 
-## 設計のきまり
+## Rules for changing this
 
-- **postback の `action` 文字列は変えない。** リッチメニューと、すでに相手の
-  トーク画面に残っているボタンに焼き込まれている。ラベルだけ変える。
-- **気持ちの種類は `src/types/index.ts` の `MOOD_EMOJI` が正。** DBに CHECK 制約はない。
-- **文言に人の名前を書かない。** 表示名は LINE プロフィールから実行時に取る。
-- **日付の境界は JST。** Workers は UTC で動くので `src/utils/time.ts` を通す。
+- **Never change the postback `action` strings.** They're baked into the rich menu and
+  into buttons still sitting in delivered messages. Labels are free to change.
+- **Never remove old wordings from the match lists in `src/utils/commands.ts`.** The
+  rich menu sends plain text, not postbacks; dropping a string kills reporting outright.
+- **Mood values live in `MOOD_EMOJI` in `src/types/index.ts`.** There is no CHECK
+  constraint in the database.
+- **Never hardcode a person's name.** Display names come from the LINE profile at runtime.
+- **Day boundaries are JST.** Workers run in UTC, so go through `src/utils/time.ts`.
