@@ -22,6 +22,16 @@ describe('classifyText', () => {
     expect(classifyText('どう？ 👀')).toEqual({ kind: 'status' });
   });
 
+  it('「元気」を含む在宅ラベルが「相手のようす」に化けない', () => {
+    expect(classifyText('家で元気')).toEqual({ kind: 'report', action: 'stayed_home' });
+    expect(classifyText('家で元気！🏠')).toEqual({
+      kind: 'report',
+      action: 'stayed_home',
+    });
+    // 「元気」単体は報告とも問い合わせとも読めるので、どちらにも倒さない
+    expect(classifyText('元気？')).toEqual({ kind: 'unknown' });
+  });
+
   it('新しい言い方も通る', () => {
     expect(classifyText('おでかけ')).toEqual({ kind: 'report', action: 'went_out' });
     expect(classifyText('おうち')).toEqual({ kind: 'report', action: 'stayed_home' });

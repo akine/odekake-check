@@ -180,11 +180,17 @@ Suggested labels if you restyle it:
 | Current | Suggested | Text it sends |
 |---|---|---|
 | 外に出た！🌸 | おでかけ 🚶 | anything containing `外に出た` or `おでかけ` |
-| (unverified — only the "out" label has been seen in logs) | おうち 🏠 | anything containing `家で元気` or `おうち` |
+| 家で元気 (exact label unobserved) | おうち 🏠 | anything containing `家で元気` or `おうち` |
 | (none) | どう？ 👀 | `どう？` |
 
 Emoji and punctuation are stripped before matching, so decoration is safe. The bare
 word still has to appear in `src/utils/commands.ts`.
+
+Both menu buttons have been confirmed in production to classify as `report`. The "out"
+button sends `外に出た！🌸`; the "at home" button's exact string has not been read off a
+log, only its classification. `console.log("Classified as: ...")` in `handleMessage`
+prints the classification (never the text or any ID) — tail it after restyling the menu
+to be sure a check-in hasn't silently become something else.
 
 ---
 

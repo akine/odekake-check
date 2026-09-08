@@ -280,6 +280,10 @@ async function handleMessage(
   const profile = await ensureProfile(env, supabase, userId);
   const command = classifyText(event.message.text);
 
+  // 何として解釈したかを残す。本文もIDも出さない。
+  // リッチメニューのラベルを変えたときに、報告が別の種別へ化けていないか確かめられる。
+  console.log(`Classified as: ${command.kind}`);
+
   switch (command.kind) {
     case 'report':
       await handleReport(env, supabase, profile, command.action, event.replyToken);
