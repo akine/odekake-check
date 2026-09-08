@@ -2,11 +2,20 @@
 
 ## プロジェクト概要
 
-高齢者向け安否確認LINE Bot。中国の「Demumu」アプリにインスパイアされた、ゲーミフィケーション型の見守りサービス。
+離れているふたりが、今日も元気だよと伝え合うための LINE Bot。
 
-**コンセプト**: 「死んでいないかの確認」→「日々の外出（社会参加）の記録」へリフレーミング
+**コンセプト**: 「元気？」と聞くために言葉をひねり出さなくていい。
+ボタンひとつで今日のことが相手に届き、気持ちが返ってくる。
 
-**詳細な調査結果**: Deep Research資料はあきちゃんが持ってる。必要なら再度渡してもらう。
+**いちばん大事な制約**: これはチャットアプリではない。
+LINE 本体がすぐ隣にある以上、ここの価値は「開いて・押して・閉じる」が5秒で終わること。
+自由テキストの中継や会話機能は足さない。
+
+> **経緯**: もともとは高齢者向けの安否確認 Bot として作った（中国の「Demumu」着想）。
+> 実際にはふたりで使われているので、2026-09-08 に
+> ふたり用として全面的に作り直した。安否確認の仕組み（報告・48h沈黙・声かけ）は
+> そのまま残っていて、意味づけと文言だけが変わっている。
+> 高齢者向けの事業プランは末尾に「旧路線」として残してある。
 
 ---
 
@@ -22,14 +31,11 @@
 ## 開発コマンド
 
 ```bash
-# ローカル開発
-npx wrangler dev
-
-# デプロイ
-npx wrangler deploy
-
-# ログ確認（リアルタイム）
-npx wrangler tail
+npx wrangler dev        # ローカル開発
+npm test                # vitest
+npx tsc --noEmit        # 型チェック
+npx wrangler deploy     # デプロイ
+npx wrangler tail       # ログ確認（リアルタイム）
 
 # シークレット設定
 npx wrangler secret put LINE_CHANNEL_SECRET
@@ -41,77 +47,79 @@ npx wrangler secret put EMERGENCY_WEBHOOK_URL  # 未設定でもOK
 
 ---
 
-## 実装済み機能 ✅
+## 触るときの掟
 
-- [x] リッチメニュー（外に出た / 家で元気）
-- [x] Webhook基本動作（postback / message / follow）
-- [x] Supabase連携（profiles, activity_logs）
-- [x] 連続記録（streak_count）
-- [x] 24時間リマインド送信（Cron）
-- [x] 48時間緊急通知 - 本人へ
-- [x] 48時間緊急通知 - 家族のLINEへ
-- [x] 家族ペアリング機能（「家族登録」→「見守り XXXXXX」）
-- [x] テスト用エンドポイント `/test-alert?user_id=xxx`
-- [x] 気分送信機能（2026-01-26追加）
-  - 外出/在宅報告後に気分を選択（😊元気 / 😐ふつう / 😫疲れた）
-  - 家族にPush通知で気分が届く
-  - 家族も気持ちを返せる（双方向コミュニケーション）
-  - クイックリプライで簡単操作
+| ルール | 理由 |
+|---|---|
+| postback の `action` 文字列（`out` `home` `mood_*` `reply_mood_*`）を変えない | リッチメニューと、すでに相手のトーク画面に残っているボタンに焼き込まれている。ラベルは自由に変えてよい |
+| `WENT_OUT_WORDS` / `STAYED_HOME_WORDS` から旧ラベルを消さない | リッチメニューは **postback ではなくテキストメッセージ** を送る設定。取りこぼすと報告そのものが死ぬ |
+| 気持ちの種類は `src/types/index.ts` の `MOOD_EMOJI` が正 | DB の CHECK 制約は外した。追加は TS だけで完結する |
+| 文言に人の名前を書かない | 表示名は LINE プロフィールから実行時に取る |
+| 日付の境界は JST | Workers は UTC で動く。必ず `src/utils/time.ts` を通す |
+| 相手側への「まだ今日押してないよ」通知は足さない | 見守りであって愛情ではない。相手への通知は48h沈黙のときだけ |
 
 ---
 
-## 未実装 / やれそうなこと 📝
+## 機能
 
-### 優先度高
+### 報告
+リッチメニュー →「おでかけ」/「おうち」。どちらも連続日数にカウントされる。
+大事なのは外に出たことではなく、今日も一声かけたこと。
 
-- [ ] **履歴閲覧（LIFF カレンダー）**
-  - 「履歴を見る」ボタン用
-  - カレンダー形式でスタンプ表示
-  - LIFFで実装
+### 気持ちを送る
+報告のあとにクイックリプライで出る。相手には Push で届き、その場で返せる。
+**返事にもボタンが付くので、何度でも投げ合える。** 止めるのは人間の指なので、
+機械的なループにはならない。1往復ごとに Push 1通かかる。
 
-- [ ] **リッチメニューのデザイン調整**
-  - 現状テキストベース、画像付きメニューにすると視認性UP
-  - LINE Official Account Managerで設定
+| value | 表示 |
+|---|---|
+| `love` | ❤️ 大好き |
+| `miss` | 🥺 会いたい |
+| `good` | 😊 元気 |
+| `thanks` | 🙏 ありがとう |
+| `tired` | 😫 つかれた |
+| `sleepy` | 😴 ねむい |
+| `normal` | 😐 ふつう（過去ログ表示用。ボタンには出さない） |
 
-### 優先度中
+### 「どう？」
+相手の最後の報告を **経過時間** で返す（「今日の昼 14:02 に おでかけ 🚶」）。
+色や信号ではなく時間で見せるのが肝。離れている相手について知りたいのは
+「元気か」ではなく「いつ、こっちを思い出したか」だから。
+届いた気持ち・こちらから送った気持ち・ふたりの連続日数も並ぶ。
 
-- [ ] **ウェルカムメッセージの改善**
-  - 友だち追加時に使い方をもっと丁寧に説明
-  - 「家族登録」の案内を含める
+### ペア登録
+`ペア` → 8桁コード（24時間有効）→ 相手が `ペア ABC23XYZ`。
+**双方向にリンクされる。** 旧実装は片方向で、コードを入力した側の報告が
+相手に届かなかった。`ensureMutualLink()` が報告のたびに古いペアを黙って直す。
 
-- [ ] **見守り解除機能**
-  - 「見守り解除」コマンドで emergency_line_user_id をクリア
-
-- [ ] **複数人見守り対応**
-  - 現状1人しか登録できない
-  - emergency_line_user_ids を配列にする or 別テーブル
-
-- [ ] **24時間リマインドの文言改善**
-  - 天気情報を入れるとか（外部API連携）
-
-### 優先度低 / 将来
-
-- [ ] **管理画面（ダッシュボード）**
-  - ユーザー一覧、アクティブ率の可視化
-  - 自治体向けにデータ提供する際に必要
-
-- [ ] **プレミアム機能**
-  - 家族への通知頻度カスタマイズ
-  - 過去の健康レポート
-
-- [ ] **シルバーパス連携**
-  - 東京都のIC化（2025年10月〜）に合わせた連携検討
+### そっと声をかける（Cron）
+- 24時間あいた → 本人にだけリマインド、status を yellow に
+- 48時間あいた → 本人と相手の両方に。責める言い方はしない。status を red に
 
 ---
 
-## テスト用エンドポイント
+## ファイル構成
 
 ```
-GET /test-alert?user_id=LINE_USER_ID
+src/
+  index.ts              ヘルスチェック / test-alert / Cron エントリ
+  handlers/
+    webhook.ts          LINE イベントの入口。報告・気持ち・ペア・「どう？」
+    cron.ts             24h / 48h の声かけ
+  services/
+    line.ts             LINE API（署名検証・reply・push）
+    supabase.ts         DB アクセス
+  utils/
+    messages.ts         文言はぜんぶここ。他所に文字列を散らかさない
+    streak.ts           連続日数の計算（純関数）
+    time.ts             JST の日付境界・経過時間の日本語化（純関数）
+  types/index.ts        MoodType / MOOD_EMOJI / postback の型
+test/                   streak / time / messages の vitest
+supabase/migrations/    Supabase SQL Editor で手で流す
 ```
 
-指定したユーザーが48時間無反応だった場合のアラートを手動発火。
-本人と登録された家族の両方にメッセージが届く。
+`utils/streak.ts` と `utils/time.ts` は副作用のない純関数にしてある。
+ロジックを足すときはここに置いてテストを書く。
 
 ---
 
@@ -122,12 +130,13 @@ GET /test-alert?user_id=LINE_USER_ID
 |--------|-----|------|
 | line_user_id | TEXT (PK) | LINE ユーザーID |
 | display_name | TEXT | LINE表示名 |
-| last_active_at | TIMESTAMPTZ | 最終活動日時 |
-| streak_count | INTEGER | 連続記録日数 |
-| emergency_email | TEXT | 緊急連絡先メール（未使用） |
-| emergency_line_user_id | TEXT | 見守り家族のLINE ID |
-| pairing_code | TEXT | ペアリング用一時コード |
-| status | TEXT | green / yellow / red |
+| last_active_at | TIMESTAMPTZ | 最終報告日時 |
+| streak_count | INTEGER | 連続日数（JST基準・1日1回まで加算） |
+| emergency_email | TEXT | 未使用 |
+| emergency_line_user_id | TEXT | **ペアの相手。双方向に入る** |
+| pairing_code | TEXT | ペア登録用の一時コード |
+| pairing_code_expires_at | TIMESTAMPTZ | コードの期限（24時間） |
+| status | TEXT | green / yellow / red（Cron の内部状態。UIには出さない） |
 
 ### activity_logs
 | カラム | 型 | 説明 |
@@ -143,107 +152,129 @@ GET /test-alert?user_id=LINE_USER_ID
 | id | UUID (PK) | ログID |
 | from_user_id | TEXT (FK) | 送信者のLINE ID |
 | to_user_id | TEXT (FK) | 受信者のLINE ID |
-| mood | TEXT | good / normal / tired |
+| mood | TEXT | **CHECK 制約なし。** 種類は TS 側が正 |
 | created_at | TIMESTAMPTZ | 送信日時 |
 
 ---
 
-## 48時間無反応検知ロジック
+## デプロイ手順（順序を守る）
 
-1. Cronが毎時0分に実行
-2. `last_active_at < 24時間前` かつ `status = green` → リマインド送信、status を yellow に
-3. `last_active_at < 48時間前` かつ `status in (green, yellow)` → 緊急通知送信、status を red に、家族にもLINE通知
+1. `supabase/migrations/001_couple_mode.sql` を Supabase SQL Editor で実行
+2. `npm test && npx tsc --noEmit`
+3. `npx wrangler deploy`
+
+**1 を飛ばして 3 をやると、新しい気持ちを押した瞬間に CHECK 制約で
+INSERT が落ちて相手に何も届かない。**
 
 ---
 
-## ビジネスモデル案 💰
+## リッチメニュー（LINE Official Account Manager 側の作業）
 
-### 課金軸
+コードからは変えられない。手で直す場合の推奨ラベル:
 
-| 機能 | 無料 | 有料（月額300〜500円） |
-|------|------|----------------------|
-| 見守り家族登録 | 1人 | 複数人 |
-| 通知方法 | LINEのみ | LINE + メール + 電話 |
-| 緊急時対応 | 家族に通知のみ | 運営が電話確認 |
-| 履歴閲覧 | 直近7日 | 全期間 + レポート |
+| いまのラベル | 推奨 | 送るテキスト |
+|---|---|---|
+| 外に出た | おでかけ 🚶 | `おでかけ`（`外出` のままでも動く） |
+| 家で元気 | おうち 🏠 | `おうち`（`在宅` のままでも動く） |
+| （なし） | どう？ 👀 | `どう？` |
 
-### 「家族がいない人」向けサービス（重要）
-
-**本当のペインポイント**: 独居老人で見守ってくれる家族がいない
-
-- 運営（またはAI）を緊急連絡先として登録可能に
-- 48時間無反応 → 運営から電話確認 or AI音声通話
-- 技術: Twilio + OpenAI Realtime API で実現可能
-- これ自体を月額課金の目玉機能にできる
-
-### ターゲット別展開
-
-**B2C（個人向け）**
-- 基本無料、プレミアム月額300〜500円
-- 家族がいる人: 複数人登録、メール通知
-- 家族がいない人: 運営見守りプラン
-
-**B2G（自治体向け）**
-- 孤独死対策予算、フレイル予防予算で導入
-- 自治体がまとめて契約、住民に無料提供
-- 匿名化データを自治体にフィードバック（外出率、アクティブ率など）
+送るテキストを変える場合は、必ず `src/handlers/webhook.ts` の
+`WENT_OUT_WORDS` / `STAYED_HOME_WORDS` / `STATUS_WORDS` に入っている文字列にする。
 
 ---
 
 ## 注意事項
 
-- LINE Push APIは課金対象。Reply APIは無料。
-- 基本はリッチメニュー（ユーザーが押す→Reply）で動作させ、Push は24h/48hアラートと気分送信のみ。
-- 気分送信は1回につきPush 2通（家族への通知 + 返信時の高齢者への通知）
+- LINE Push API は課金対象。Reply API は無料。
+- 基本はリッチメニュー（押す→Reply）で動かし、Push は 24h/48h の声かけと
+  気持ちの配達だけ。気持ち1往復で Push 2通。
 - 本番URL: https://odekake-check.weezer-and-you.workers.dev
-- リッチメニューは**テキストメッセージ**を送る設定（postbackではない）。handleMessageで処理している。
+- `/test-alert` は `ENVIRONMENT !== 'production'` かつ `X-Admin-Token` 必須。
+- `sendEmergencyWebhook` は `EMERGENCY_WEBHOOK_URL` 未設定なら何もしない。使っていない。
 
 ---
 
 ## 開発ログ
 
+### 2026-09-08: ふたり用に全面作り直し
+
+**いちばん効いた修正 — ペアが片方向だった**
+`linkFamilyMember` はコードを発行した側の行にしか相手を書いていなかった。
+そのため入力した側は `emergency_line_user_id` が空で、報告しても気持ちを送っても
+相手に何も届かない。ずっと一方通行だった。
+
+- `linkPartners()` で両方の行を書くように変更
+- `ensureMutualLink()` を追加。報告と「どう？」のたびに呼ばれて、
+  古いペアを黙って直す（何度呼んでも安全）
+- SQL 側にも同じ修復を入れてある（`001_couple_mode.sql` の 3 番）
+
+**連続日数のバグ**
+- 1日に2回報告すると2つ増えていた → JST の日付単位に変更
+- 「おでかけ」しかカウントしていなかった → 「おうち」も数える
+- 判定は `computeNextStreak()` に切り出して純関数化・テスト済み
+- **既存の数値は下げていない**（同日再報告は据え置き、0 のときだけ 1 に上げる）
+
+**文言の全面書き換え**
+「ご家族」「見守り」「安否確認」「〜してくださいね」を全撤去。
+48h の文言は「このまま反応がない場合、ご家族に連絡します」→
+「いそがしいだけならそれでいい。でも、ひとことだけでも届いたらうれしい人がいるよ」。
+`test/messages.test.ts` が旧語彙の再混入を検出する。
+
+**追加**
+- 気持ちを3種から6種に（❤️🥺😊🙏😫😴）。DB の CHECK 制約は撤去
+- 「どう？」で相手のようすを経過時間で見る
+- ペア登録コードの24時間期限を有効化（TODO のまま眠っていた）
+
+**やらないと決めたこと**
+- 相手への「まだ今日押してないよ」通知（監視であって愛情ではない）
+- 自由テキストの中継（LINE がある）
+
 ### 2026-01-26: 気分送信機能を実装
 
-**実装内容:**
-- 外出/在宅報告後に気分を選択できるクイックリプライを追加
-- 絵文字3種類: 😊元気 / 😐ふつう / 😫疲れた
-- 家族にPush通知 → 家族も気持ちを返せる双方向コミュニケーション
+外出/在宅報告後に気分を選べるクイックリプライを追加。相手に Push で届き、返せる。
 
-**変更ファイル:**
-- `src/types/index.ts` - MoodType, MOOD_EMOJI, MOOD_LABEL, MoodLog追加
-- `src/services/line.ts` - クイックリプライ対応（QuickReplyItem型）
-- `src/services/supabase.ts` - recordMood, getWatchedUser追加
-- `src/utils/messages.ts` - 気分関連メッセージ追加
-- `src/handlers/webhook.ts` - 気分送信フロー追加（handleMessage内）
-- `schema.sql` - mood_logsテーブル追加
-
-**Supabaseで実行したSQL:**
-```sql
-CREATE TABLE mood_logs (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  from_user_id TEXT REFERENCES profiles(line_user_id),
-  to_user_id TEXT REFERENCES profiles(line_user_id),
-  mood TEXT CHECK (mood IN ('good', 'normal', 'tired')),
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE INDEX idx_mood_logs_from ON mood_logs(from_user_id);
-CREATE INDEX idx_mood_logs_to ON mood_logs(to_user_id);
-CREATE INDEX idx_mood_logs_created ON mood_logs(created_at);
-```
-
-**ハマったポイント:**
-- リッチメニューがpostbackではなくテキストを送る設定だった
-- handlePostbackではなくhandleMessageに気分選択を追加する必要があった
-
-**Git:**
-- master → main にリネーム済み
-- GitHub: https://github.com/akine/odekake-check
+**ハマったポイント**: リッチメニューが postback ではなくテキストを送る設定だった。
+`handlePostback` ではなく `handleMessage` 側に入口を作る必要があった。
+（この性質はいまも同じ。上の「触るときの掟」を参照）
 
 ---
 
-## 競合情報
+## 旧路線：高齢者向け見守りサービスとしての事業プラン
 
-**らいみー（株式会社Tri-Arrow）** - 直接競合
-- 詳細は `~/notes/articles/limee-vs-odekake-check.md` 参照
-- 月額1,067円〜、2024年10月全国展開
-- 立川市の助成対象機器に認定済み
+いまのコードはふたり用の言葉で喋る。以下は当時の検討メモで、**現在の実装とは一致しない**。
+再開するなら文言の分岐（ペアの種類でメッセージを切り替える）から。
+
+### 課金軸
+
+| 機能 | 無料 | 有料（月額300〜500円） |
+|------|------|----------------------|
+| 見守り相手の登録 | 1人 | 複数人 |
+| 通知方法 | LINEのみ | LINE + メール + 電話 |
+| 緊急時対応 | 相手に通知のみ | 運営が電話確認 |
+| 履歴閲覧 | 直近7日 | 全期間 + レポート |
+
+### 「見守る人がいない人」向けサービス
+
+本当のペインポイントは、独居で見守ってくれる人がいないこと。
+
+- 運営（または AI）を緊急連絡先として登録可能に
+- 48時間無反応 → 運営から電話確認 or AI 音声通話
+- 技術: Twilio + OpenAI Realtime API で実現可能
+- これ自体を月額課金の目玉にできる
+
+### ターゲット別展開
+
+- **B2C**: 基本無料、プレミアム月額300〜500円
+- **B2G**: 孤独死対策・フレイル予防予算で自治体導入、匿名化データを還元
+
+### 競合
+
+**らいみー（株式会社Tri-Arrow）** — 月額1,067円〜、2024年10月全国展開、
+立川市の助成対象機器に認定済み。詳細は `~/notes/articles/limee-vs-odekake-check.md`。
+
+### 旧路線の未実装メモ
+
+- 履歴閲覧（LIFF カレンダー）
+- 複数人の見守り対応（`emergency_line_user_id` を配列 or 別テーブルに）
+- ペア解除機能
+- 管理画面（ユーザー一覧、アクティブ率）

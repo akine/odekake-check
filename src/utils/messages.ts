@@ -1,115 +1,325 @@
-import { MoodType, MOOD_EMOJI, MOOD_LABEL } from '../types';
+import { MoodType, MOOD_EMOJI, MOOD_LABEL, ActionType } from '../types';
+import type { StreakResult } from './streak';
+import { describeMoment, jstPartOfDay } from './time';
 
-// メッセージテンプレート定義
+// ---------------------------------------------------------------------------
+// このボットは「離れているふたりが、今日も元気だよと伝え合う」ためのもの。
+// 文言はぜんぶタメ口で、ひとり分の相手に向けて書く。
+// 相手の名前は LINE のプロフィールから実行時に取る。ここには誰の名前も書かない。
+// ---------------------------------------------------------------------------
 
-// 外出記録時の褒めメッセージ（ランダムで選択）
-const WENT_OUT_MESSAGES = [
-  'おでかけ、いいですね！👍\n今日も元気に過ごしてくださいね。',
-  '外出記録しました！🌸\n気をつけて行ってらっしゃい。',
-  'おでかけですね！☀️\nいい一日になりますように。',
-  '外出、えらいです！🎉\n楽しんできてくださいね。',
-  'お出かけ記録完了！🚶\n今日も素敵な一日を。',
-];
-
-// 連続記録のボーナスメッセージ
-const STREAK_MESSAGES: Record<number, string> = {
-  3: '\n\n🎊 3日連続おでかけ！すごいです！',
-  7: '\n\n🏆 1週間連続おでかけ達成！素晴らしい！',
-  14: '\n\n🌟 2週間連続！健康的な生活ですね！',
-  30: '\n\n👑 1ヶ月連続おでかけ！最高です！',
-};
-
-// 在宅記録時の優しいメッセージ
-const STAYED_HOME_MESSAGES = [
-  'おうちでゆっくり、大切ですね。☕\nまた明日も教えてくださいね。',
-  '今日はおうちの日ですね。🏠\nゆっくり休んでくださいね。',
-  'おうち時間も大事です。📚\n体調に気をつけてくださいね。',
-  '在宅記録しました。🍵\nのんびり過ごしてくださいね。',
-];
-
-// 24時間リマインドメッセージ
-const REMINDER_24H_MESSAGE =
-  'こんにちは！😊\n\n昨日の報告がまだのようです。\n今日はおでかけしましたか？\n\n下のボタンから教えてくださいね。';
-
-// 48時間緊急確認メッセージ
-const EMERGENCY_48H_MESSAGE =
-  '⚠️ 確認のお知らせ\n\n2日間ご報告がありません。\n大丈夫ですか？\n\n何かあればお知らせください。\nこのまま反応がない場合、ご家族に連絡します。';
-
-// 友だち追加時のウェルカムメッセージ
-const WELCOME_MESSAGE =
-  'おでかけチェックへようこそ！🌸\n\n毎日のおでかけや在宅を記録して、\n健康的な生活を続けましょう。\n\n下のボタンをタップして、\n今日の状況を教えてくださいね。';
-
-// ランダムにメッセージを選択
-function pickRandom<T>(arr: T[]): T {
+function pickRandom<T>(arr: readonly T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-// 外出記録時のメッセージを生成
-export function getWentOutMessage(streakCount: number): string {
-  let message = pickRandom(WENT_OUT_MESSAGES);
+/** 相手の呼び名。名前が取れなければ当たり障りのない言い方に落とす */
+export function partnerName(displayName: string | null | undefined): string {
+  const trimmed = displayName?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : 'あの人';
+}
 
-  // 連続記録のボーナスメッセージを追加
-  if (STREAK_MESSAGES[streakCount]) {
-    message += STREAK_MESSAGES[streakCount];
+// --- 報告したとき -----------------------------------------------------------
+
+const WENT_OUT_MESSAGES = [
+  'おでかけ中だね 🚶\nいってらっしゃい。',
+  '外に出たんだ ☀️\n気をつけてね。',
+  'おでかけ記録した 🌿\nいい一日になりますように。',
+  'そとの空気、いいよね 🍃',
+];
+
+const STAYED_HOME_MESSAGES = [
+  'おうちの日だね ☕\nゆっくりして。',
+  'おうちにいるって記録した 🏠',
+  '今日はのんびりだ 🛋\n無理しないでね。',
+  'おうち時間もいいよね 📚',
+];
+
+const STREAK_MILESTONE_MESSAGES: Record<number, string> = {
+  3: '🎊 3日つづいた！',
+  7: '🏆 1週間、毎日つながってる。',
+  14: '🌟 2週間つづいた！',
+  30: '👑 1ヶ月つづいた。すごいね。',
+  50: '✨ 50日。ちゃんと積み上がってる。',
+  100: '💎 100日つづいた！',
+  365: '🎆 1年、毎日。おめでとう。',
+};
+
+const ALREADY_REPORTED_MESSAGES = [
+  '今日はもう聞いてるよ 😊\nでも、また教えてくれてうれしい。',
+  'うん、今日の分は届いてる ✅',
+];
+
+/** 報告したときの返事 */
+export function getReportMessage(
+  actionType: ActionType,
+  streak: StreakResult
+): string {
+  if (streak.sameDay) {
+    return pickRandom(ALREADY_REPORTED_MESSAGES);
   }
 
-  return message;
+  const base =
+    actionType === 'went_out'
+      ? pickRandom(WENT_OUT_MESSAGES)
+      : pickRandom(STAYED_HOME_MESSAGES);
+
+  if (streak.milestone && STREAK_MILESTONE_MESSAGES[streak.milestone]) {
+    return `${base}\n\n${STREAK_MILESTONE_MESSAGES[streak.milestone]}`;
+  }
+
+  return base;
 }
 
-// 在宅記録時のメッセージを生成
-export function getStayedHomeMessage(): string {
-  return pickRandom(STAYED_HOME_MESSAGES);
+// --- 気持ちを送る -----------------------------------------------------------
+
+const ASK_MOOD_MESSAGES = [
+  'いまの気持ち、送っとく？ 💌',
+  'ひとことだけ、届けてみる？ 💌',
+  'いまどんな気分？ 💌',
+];
+
+/** 気持ちを聞くときの一文（相手の名前があれば添える） */
+export function getAskMoodMessage(partnerDisplayName?: string | null): string {
+  const base = pickRandom(ASK_MOOD_MESSAGES);
+  if (!partnerDisplayName) return base;
+  return `${base}\n${partnerName(partnerDisplayName)}に届くよ。`;
 }
 
-// 24時間リマインドメッセージを取得
-export function getReminder24hMessage(): string {
-  return REMINDER_24H_MESSAGE;
+/** 気持ちを送ったあとの確認 */
+export function getMoodSentMessage(
+  mood: MoodType,
+  partnerDisplayName: string | null
+): string {
+  return `${MOOD_EMOJI[mood]}「${MOOD_LABEL[mood]}」を${partnerName(
+    partnerDisplayName
+  )}に送った。`;
 }
 
-// 48時間緊急確認メッセージを取得
-export function getEmergency48hMessage(): string {
-  return EMERGENCY_48H_MESSAGE;
-}
-
-// ウェルカムメッセージを取得
-export function getWelcomeMessage(): string {
-  return WELCOME_MESSAGE;
-}
-
-// 気分を聞くメッセージ
-export function getAskMoodMessage(): string {
-  return '今日の気分はどうですか？\n家族に伝えますね 💌';
-}
-
-// 気分を送った後のメッセージ
-export function getMoodSentMessage(mood: MoodType): string {
-  return `${MOOD_EMOJI[mood]} 気分を家族に送りました！`;
-}
-
-// 気分を受け取った時のメッセージ（家族側）
+/** 気持ちが届いたとき */
 export function getMoodReceivedMessage(
-  senderName: string | null,
-  mood: MoodType
+  senderDisplayName: string | null,
+  mood: MoodType,
+  isReply: boolean = false
 ): string {
-  const name = senderName || 'ご家族';
-  return `💌 ${name}さんから気分が届きました\n\n${MOOD_EMOJI[mood]} 「${MOOD_LABEL[mood]}」\n\n気持ちを返してあげましょう！`;
+  const name = partnerName(senderDisplayName);
+  const head = isReply
+    ? `💌 ${name}から返事がきた`
+    : `💌 ${name}から気持ちが届いた`;
+  return `${head}\n\n${MOOD_EMOJI[mood]}「${MOOD_LABEL[mood]}」`;
 }
 
-// 気分の返事を送った後のメッセージ
-export function getMoodReplySentMessage(mood: MoodType): string {
-  return `${MOOD_EMOJI[mood]} 気持ちを送りました！`;
+/** 気持ちが届いたあとに返信をうながす一文 */
+export function getReplyPromptMessage(): string {
+  return '\n\n返してあげよう 👇';
 }
 
-// 気分の返事を受け取った時のメッセージ（高齢者側）
-export function getMoodReplyReceivedMessage(
-  senderName: string | null,
-  mood: MoodType
+// --- 相手のようすを見る（「どう？」） ---------------------------------------
+
+export interface PartnerSnapshot {
+  displayName: string | null;
+  lastActiveAt: Date;
+  lastAction: ActionType | null;
+  streakCount: number;
+  /** 自分あてに最後に届いた気持ち */
+  latestMood: { mood: MoodType; at: Date } | null;
+  /** 自分が最後に送った気持ち */
+  myLatestMood: { mood: MoodType; at: Date } | null;
+  myStreakCount: number;
+}
+
+const ACTION_LABEL: Record<ActionType, string> = {
+  went_out: 'おでかけ 🚶',
+  stayed_home: 'おうち 🏠',
+};
+
+/** 「どう？」への返事。距離があるぶん、いつだったかを言葉で出す */
+export function getStatusMessage(
+  snapshot: PartnerSnapshot,
+  now: Date = new Date()
 ): string {
-  const name = senderName || '家族';
-  return `💌 ${name}さんから気持ちが届きました！\n\n${MOOD_EMOJI[mood]} 「${MOOD_LABEL[mood]}」`;
+  const name = partnerName(snapshot.displayName);
+  const lines: string[] = [`${name}のようす`, ''];
+
+  const when = describeMoment(snapshot.lastActiveAt, now);
+  const what = snapshot.lastAction ? ACTION_LABEL[snapshot.lastAction] : null;
+  lines.push(what ? `🕐 ${when} に ${what}` : `🕐 最後の報告は ${when}`);
+
+  if (snapshot.latestMood) {
+    lines.push(
+      `${MOOD_EMOJI[snapshot.latestMood.mood]}「${
+        MOOD_LABEL[snapshot.latestMood.mood]
+      }」が ${describeMoment(snapshot.latestMood.at, now)}`
+    );
+  } else {
+    lines.push('💌 気持ちはまだ届いてない');
+  }
+
+  if (snapshot.myLatestMood) {
+    lines.push(
+      `↩️ こっちから送ったのは ${describeMoment(snapshot.myLatestMood.at, now)}`
+    );
+  }
+
+  lines.push('');
+  lines.push(
+    `🔥 ${name} ${snapshot.streakCount}日 ／ じぶん ${snapshot.myStreakCount}日`
+  );
+  lines.push('');
+  lines.push(getStatusNudge(snapshot, now));
+
+  return lines.join('\n');
 }
 
-// 家族が未登録の場合のメッセージ
-export function getNoFamilyMessage(): string {
-  return '見守り家族がまだ登録されていません。\n\n「家族登録」と送信して、\nコードを家族に伝えてくださいね。';
+/** ようすを見たあとの一押し */
+function getStatusNudge(snapshot: PartnerSnapshot, now: Date): string {
+  const hoursSince =
+    (now.getTime() - snapshot.lastActiveAt.getTime()) / (1000 * 60 * 60);
+
+  if (hoursSince >= 48) {
+    return 'しばらく声が聞けてないね。こっちから送ってみる？';
+  }
+  if (snapshot.latestMood && !snapshot.myLatestMood) {
+    return 'まだ返してないよ。ひとこと送ろう 👇';
+  }
+  if (
+    snapshot.latestMood &&
+    snapshot.myLatestMood &&
+    snapshot.myLatestMood.at < snapshot.latestMood.at
+  ) {
+    return 'あっちのほうが新しい。返してあげよう 👇';
+  }
+  return 'いまの気持ちも送っとく？ 👇';
+}
+
+/** 相手がまだ報告していないとき */
+export function getStatusNoActivityMessage(displayName: string | null): string {
+  return `${partnerName(
+    displayName
+  )}はまだ一度も報告してないみたい。\n「今日どう？」って送ってみたら？`;
+}
+
+// --- そっと思い出させる（cron） ---------------------------------------------
+
+const REMINDER_24H_MESSAGES = [
+  '昨日から報告がないよ。\n下のボタンで、今日のこと教えて。',
+  'ひとことだけ、送ってみない？\n待ってる人がいるよ 💌',
+  '今日はどんな日だった？\n下のボタンでどうぞ 👇',
+];
+
+export function getReminder24hMessage(now: Date = new Date()): string {
+  const part = jstPartOfDay(now);
+  const greeting =
+    part === '朝' ? 'おはよう ☀️\n' : part === '夜' ? 'おつかれさま 🌙\n' : '';
+  return greeting + pickRandom(REMINDER_24H_MESSAGES);
+}
+
+/** 2日あいたときに本人へ。責める言い方はしない */
+export function getQuiet48hMessage(): string {
+  return [
+    '2日、ここが静かだったよ。',
+    '',
+    'いそがしいだけならそれでいい。',
+    'でも、ひとことだけでも届いたらうれしい人がいるよ 💌',
+    '',
+    '下のボタンでどうぞ 👇',
+  ].join('\n');
+}
+
+/** 2日あいたときに相手へ。「アラート」ではなく「声かけてみたら」 */
+export function getQuiet48hPartnerMessage(displayName: string | null): string {
+  return [
+    `${partnerName(displayName)}から2日、報告がきてないよ。`,
+    '',
+    'たぶん、ばたばたしてるだけ。',
+    'よかったら、こっちから声かけてみて 💌',
+  ].join('\n');
+}
+
+// --- ペア登録 ---------------------------------------------------------------
+
+export function getWelcomeMessage(): string {
+  return [
+    'ようこそ 🌿',
+    '',
+    '離れていても、今日も元気だよって伝え合うための場所。',
+    '',
+    '下のボタンで今日のことを送ると、相手に届く。',
+    '',
+    'まずは「ペア」と送って、',
+    '出てきたコードを相手に伝えてね。',
+  ].join('\n');
+}
+
+export function getPairingCodeMessage(code: string): string {
+  return [
+    '🔗 ペア登録コード',
+    '',
+    `【 ${code} 】`,
+    '',
+    'このコードを相手に伝えてね。',
+    '相手はこのボットを友だち追加して',
+    `「ペア ${code}」`,
+    'と送るだけ。',
+    '',
+    '（24時間で使えなくなるよ）',
+  ].join('\n');
+}
+
+export function getPairingDoneMessage(displayName: string | null): string {
+  return [
+    `✅ ${partnerName(displayName)}とつながった。`,
+    '',
+    'これで、送った気持ちがおたがいに届くよ。',
+    '',
+    '「どう？」と送ると、相手のようすが見られる。',
+  ].join('\n');
+}
+
+export function getPairingCodeInvalidMessage(): string {
+  return [
+    'コードの形が違うみたい。',
+    '',
+    '例：ペア ABC23XYZ',
+    '（英数字8文字）',
+  ].join('\n');
+}
+
+export function getPairingCodeNotFoundMessage(): string {
+  return [
+    'そのコード、見つからなかった。',
+    '',
+    '・24時間たって期限が切れた',
+    '・打ち間違い',
+    '・もう使われた',
+    '',
+    'のどれかかも。もう一度出してもらってね。',
+  ].join('\n');
+}
+
+export function getPairingSelfMessage(): string {
+  return '自分とはペアになれないよ 😅';
+}
+
+export function getPairingTakenMessage(): string {
+  return 'その人はもう別の相手とつながってるみたい。';
+}
+
+/** 相手が未登録のとき */
+export function getNoPartnerMessage(): string {
+  return [
+    'まだ相手が登録されてないよ。',
+    '',
+    '「ペア」と送ると、コードが出てくる。',
+    'それを相手に伝えてね。',
+  ].join('\n');
+}
+
+/** 何を言われたかわからないとき */
+export function getFallbackMessage(): string {
+  return [
+    '下のボタンから送れるよ 👇',
+    '',
+    '・「どう？」… 相手のようす',
+    '・「ペア」… ペア登録コード',
+  ].join('\n');
 }

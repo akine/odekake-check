@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { Profile, ActivityLog, ActionType, UserStatus, Env, MoodType, MoodLog } from '../types';
+import { computeNextStreak, type StreakResult } from '../utils/streak';
 
 // Supabaseクライアントを作成
 export function createSupabaseClient(env: Env): SupabaseClient {
@@ -56,7 +57,7 @@ export async function recordActivity(
   supabase: SupabaseClient,
   lineUserId: string,
   actionType: ActionType
-): Promise<{ profile: Profile; isNewStreak: boolean }> {
+): Promise<{ profile: Profile; streak: StreakResult }> {
   const now = new Date();
   const profile = await getProfile(supabase, lineUserId);
 
@@ -75,31 +76,21 @@ export async function recordActivity(
     throw logError;
   }
 
-  // ストリーク計算（外出の場合のみカウント）
-  let newStreakCount = profile.streak_count;
-  let isNewStreak = false;
-
-  if (actionType === 'went_out') {
-    const lastActive = new Date(profile.last_active_at);
-    const hoursSinceLastActive = (now.getTime() - lastActive.getTime()) / (1000 * 60 * 60);
-
-    // 24時間以内の再報告なら連続記録を維持、それ以外はリセット
-    if (hoursSinceLastActive <= 48) {
-      newStreakCount = profile.streak_count + 1;
-    } else {
-      newStreakCount = 1;
-    }
-
-    // 特定の連続日数に達したかチェック
-    isNewStreak = [3, 7, 14, 30].includes(newStreakCount);
-  }
+  // 連続日数を計算する。
+  // 「おでかけ」だけでなく「おうち」も数える ―― 大事なのは外に出たことではなく、
+  // 今日も相手に一声かけたこと。
+  const streak = computeNextStreak(
+    new Date(profile.last_active_at),
+    now,
+    profile.streak_count
+  );
 
   // プロフィールを更新
   const { data: updatedProfile, error: updateError } = await supabase
     .from('profiles')
     .update({
       last_active_at: now.toISOString(),
-      streak_count: newStreakCount,
+      streak_count: streak.streak,
       status: 'green',
     })
     .eq('line_user_id', lineUserId)
@@ -111,7 +102,51 @@ export async function recordActivity(
     throw updateError;
   }
 
-  return { profile: updatedProfile, isNewStreak };
+  return { profile: updatedProfile, streak };
+}
+
+// 直近の活動ログを1件取得（相手のようすを見るときに使う）
+export async function getLastActivity(
+  supabase: SupabaseClient,
+  lineUserId: string
+): Promise<ActivityLog | null> {
+  const { data, error } = await supabase
+    .from('activity_logs')
+    .select('*')
+    .eq('line_user_id', lineUserId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error fetching last activity:', error);
+    return null;
+  }
+
+  return data;
+}
+
+// 直近に届いた気持ちを1件取得
+export async function getLatestMood(
+  supabase: SupabaseClient,
+  fromUserId: string,
+  toUserId: string
+): Promise<MoodLog | null> {
+  const { data, error } = await supabase
+    .from('mood_logs')
+    .select('*')
+    .eq('from_user_id', fromUserId)
+    .eq('to_user_id', toUserId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error fetching latest mood:', error);
+    return null;
+  }
+
+  return data;
 }
 
 // 無反応ユーザーを取得（24時間以上、48時間未満）
@@ -187,14 +222,13 @@ export async function generatePairingCode(
     code += chars.charAt(Math.floor(Math.random() * chars.length));
   }
 
-  // TODO: 有効期限機能はDBスキーマ更新後に有効化
-  // const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   const { error } = await supabase
     .from('profiles')
-    .update({ 
+    .update({
       pairing_code: code,
-      // pairing_code_expires_at: expiresAt.toISOString() // DBスキーマ更新後に有効化
+      pairing_code_expires_at: expiresAt.toISOString(),
     })
     .eq('line_user_id', lineUserId);
 
@@ -232,49 +266,158 @@ export async function findUserByPairingCode(
     return null;
   }
 
-  // TODO: 有効期限チェックはDBスキーマ更新後に有効化
-  /*
+  // 有効期限切れならコードを捨てて、見つからなかったことにする
   if (data.pairing_code_expires_at) {
     const expiresAt = new Date(data.pairing_code_expires_at);
-    const now = new Date();
-    
-    if (now > expiresAt) {
-      // 期限切れの場合、コードをクリア
+
+    if (new Date() > expiresAt) {
       await supabase
         .from('profiles')
-        .update({ 
+        .update({
           pairing_code: null,
-          pairing_code_expires_at: null 
+          pairing_code_expires_at: null,
         })
         .eq('line_user_id', data.line_user_id);
-      
+
       return null;
     }
   }
-  */
 
   return data;
 }
 
-// 家族として登録（ペアリング完了）
-export async function linkFamilyMember(
+// ペアとして登録（双方向）
+//
+// もともとは「見守られる人 → 見守る人」の片方向リンクだった。
+// ふたりで使うぶんには、どちらから報告しても相手に届かないと意味がないので、
+// 両方の行がおたがいを指すようにする。
+export async function linkPartners(
   supabase: SupabaseClient,
-  targetUserId: string,
-  familyLineUserId: string
+  userIdA: string,
+  userIdB: string
 ): Promise<void> {
-  const { error } = await supabase
+  const { error: errorA } = await supabase
     .from('profiles')
     .update({
-      emergency_line_user_id: familyLineUserId,
-      pairing_code: null, // コードをクリア
-      // pairing_code_expires_at: null, // DBスキーマ更新後に有効化
+      emergency_line_user_id: userIdB,
+      pairing_code: null,
+      pairing_code_expires_at: null,
     })
-    .eq('line_user_id', targetUserId);
+    .eq('line_user_id', userIdA);
+
+  if (errorA) {
+    console.error('Error linking partner (A -> B):', errorA);
+    throw errorA;
+  }
+
+  const { error: errorB } = await supabase
+    .from('profiles')
+    .update({
+      emergency_line_user_id: userIdA,
+      pairing_code: null,
+      pairing_code_expires_at: null,
+    })
+    .eq('line_user_id', userIdB);
+
+  if (errorB) {
+    console.error('Error linking partner (B -> A):', errorB);
+    throw errorB;
+  }
+}
+
+// 片方向のまま残っている古いペアを、そっと双方向に直す。
+//
+// 旧実装の linkFamilyMember は「コードを発行した側」の行にしか相手を書かなかった。
+// つまり壊れているのは「コードを入力した側」で、その人の emergency_line_user_id は
+// 空のまま。放っておくとその人の報告も気持ちも誰にも届かない。
+//
+// どちらの側から呼ばれても直るように、両方向を見る。
+// 何度呼んでも安全。戻り値は確定したペアの相手（いなければ null）。
+export async function ensureMutualLink(
+  supabase: SupabaseClient,
+  profile: Profile
+): Promise<string | null> {
+  const partnerId = profile.emergency_line_user_id;
+
+  // --- 自分の行に相手が入っている場合：相手が自分を向いているか確かめる ---
+  if (partnerId) {
+    const partner = await getProfile(supabase, partnerId);
+
+    // 相手がまだこのボットを使っていない、またはすでに正しく張れている
+    if (!partner || partner.emergency_line_user_id === profile.line_user_id) {
+      return partnerId;
+    }
+    // 相手が第三者を向いているなら触らない（勝手に奪わない）
+    if (partner.emergency_line_user_id) {
+      console.log('Skipped mutual link: partner points elsewhere');
+      return partnerId;
+    }
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({ emergency_line_user_id: profile.line_user_id })
+      .eq('line_user_id', partnerId)
+      .is('emergency_line_user_id', null);
+
+    if (error) {
+      console.error('Error repairing mutual link (forward):', error);
+    }
+    return partnerId;
+  }
+
+  // --- 自分の行が空の場合：自分を指している人がいれば、そちらを向く ---
+  const owner = await getWatchedUser(supabase, profile.line_user_id);
+  if (owner) {
+    const { error } = await supabase
+      .from('profiles')
+      .update({ emergency_line_user_id: owner.line_user_id })
+      .eq('line_user_id', profile.line_user_id)
+      .is('emergency_line_user_id', null);
+
+    if (error) {
+      console.error('Error repairing mutual link (backward):', error);
+      return null;
+    }
+    return owner.line_user_id;
+  }
+
+  // --- どこにも紐づいていない場合：使っているのがふたりだけなら黙って結ぶ ---
+  //
+  // このボットの利用者はふたりしかいない。それならコードを発行して伝えて
+  // 入力してもらう、という手順は相手に手間をかけるだけで何も守っていない。
+  // プロフィールがちょうど2件のときに限って自動でペアにする。
+  // 3件以上あるときは誰と結ぶべきか決められないので何もしない。
+  const candidate = await findSoleOtherProfile(supabase, profile.line_user_id);
+  if (!candidate) return null;
+
+  await linkPartners(supabase, profile.line_user_id, candidate.line_user_id);
+  console.log('Auto-paired the only two profiles');
+  return candidate.line_user_id;
+}
+
+// 自分以外のプロフィールが「ちょうど1件」のときだけ、その1件を返す。
+// 2件以上あれば null（勝手に選ばない）。
+async function findSoleOtherProfile(
+  supabase: SupabaseClient,
+  lineUserId: string
+): Promise<Profile | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .neq('line_user_id', lineUserId)
+    .limit(2);
 
   if (error) {
-    console.error('Error linking family member:', error);
-    throw error;
+    console.error('Error looking for the other profile:', error);
+    return null;
   }
+
+  if (!data || data.length !== 1) {
+    console.log(`Auto-pair skipped: ${data?.length ?? 0} other profiles`);
+    return null;
+  }
+
+  return data[0];
 }
 
 // 気分を記録
@@ -302,19 +445,20 @@ export async function recordMood(
   return data;
 }
 
-// 見守り対象のユーザーを取得（家族が誰を見守っているか）
+// 自分を相手として登録している人を取得（旧・片方向リンクの救済用）
 export async function getWatchedUser(
   supabase: SupabaseClient,
-  familyUserId: string
+  partnerUserId: string
 ): Promise<Profile | null> {
   const { data, error } = await supabase
     .from('profiles')
     .select('*')
-    .eq('emergency_line_user_id', familyUserId)
-    .single();
+    .eq('emergency_line_user_id', partnerUserId)
+    .limit(1)
+    .maybeSingle();
 
   if (error && error.code !== 'PGRST116') {
-    console.error('Error fetching watched user:', error);
+    console.error('Error fetching linked user:', error);
     throw error;
   }
 

@@ -1,7 +1,22 @@
 import { Hono } from 'hono';
-import type { Env, LineWebhookBody, PostbackEvent, FollowEvent, MessageEvent, PostbackAction, MoodType } from '../types';
-import { MOOD_EMOJI } from '../types';
-import { verifySignature, replyMessage, getLineProfile, pushMessage, QuickReplyItem } from '../services/line';
+import type {
+  Env,
+  LineWebhookBody,
+  PostbackEvent,
+  FollowEvent,
+  MessageEvent,
+  MoodType,
+  ActionType,
+  Profile,
+} from '../types';
+import { MOOD_EMOJI, MOOD_LABEL, MOOD_PICKER, isMoodType } from '../types';
+import {
+  verifySignature,
+  replyMessage,
+  getLineProfile,
+  pushMessage,
+  QuickReplyItem,
+} from '../services/line';
 import {
   createSupabaseClient,
   getProfile,
@@ -9,62 +24,53 @@ import {
   recordActivity,
   generatePairingCode,
   findUserByPairingCode,
-  linkFamilyMember,
+  linkPartners,
+  ensureMutualLink,
   recordMood,
-  getWatchedUser,
+  getLastActivity,
+  getLatestMood,
 } from '../services/supabase';
 import {
-  getWentOutMessage,
-  getStayedHomeMessage,
+  getReportMessage,
   getWelcomeMessage,
   getAskMoodMessage,
   getMoodSentMessage,
   getMoodReceivedMessage,
-  getMoodReplySentMessage,
-  getMoodReplyReceivedMessage,
-  getNoFamilyMessage,
+  getReplyPromptMessage,
+  getNoPartnerMessage,
+  getFallbackMessage,
+  getStatusMessage,
+  getStatusNoActivityMessage,
+  getPairingCodeMessage,
+  getPairingDoneMessage,
+  getPairingCodeInvalidMessage,
+  getPairingCodeNotFoundMessage,
+  getPairingSelfMessage,
+  getPairingTakenMessage,
+  type PartnerSnapshot,
 } from '../utils/messages';
+import { classifyText } from '../utils/commands';
 
-// 気分選択用クイックリプライを生成
+/** 気持ちボタン。postback の action 文字列は配信済みのものと互換を保つ */
 function getMoodQuickReply(isReply: boolean = false): QuickReplyItem[] {
   const prefix = isReply ? 'reply_' : '';
-  return [
-    {
-      type: 'action',
-      action: {
-        type: 'postback',
-        label: `${MOOD_EMOJI.good} 元気`,
-        data: `action=${prefix}mood_good`,
-        displayText: `${MOOD_EMOJI.good} 元気`,
-      },
+  return MOOD_PICKER.map((mood) => ({
+    type: 'action' as const,
+    action: {
+      type: 'postback' as const,
+      label: `${MOOD_EMOJI[mood]} ${MOOD_LABEL[mood]}`,
+      data: `action=${prefix}mood_${mood}`,
+      displayText: `${MOOD_EMOJI[mood]} ${MOOD_LABEL[mood]}`,
     },
-    {
-      type: 'action',
-      action: {
-        type: 'postback',
-        label: `${MOOD_EMOJI.normal} ふつう`,
-        data: `action=${prefix}mood_normal`,
-        displayText: `${MOOD_EMOJI.normal} ふつう`,
-      },
-    },
-    {
-      type: 'action',
-      action: {
-        type: 'postback',
-        label: `${MOOD_EMOJI.tired} 疲れた`,
-        data: `action=${prefix}mood_tired`,
-        displayText: `${MOOD_EMOJI.tired} 疲れた`,
-      },
-    },
-  ];
+  }));
 }
 
-// postback dataから気分を抽出
+/** postback の action から気持ちを取り出す */
 function extractMoodFromAction(action: string): MoodType | null {
-  if (action.includes('mood_good')) return 'good';
-  if (action.includes('mood_normal')) return 'normal';
-  if (action.includes('mood_tired')) return 'tired';
-  return null;
+  const match = action.match(/^(?:reply_)?mood_(.+)$/);
+  if (!match) return null;
+  const value = match[1];
+  return isMoodType(value) ? value : null;
 }
 
 const webhook = new Hono<{ Bindings: Env }>();
@@ -111,6 +117,155 @@ webhook.post('/webhook', async (c) => {
   return c.json({ success: true });
 });
 
+/** プロフィールを取得し、なければ作る */
+async function ensureProfile(
+  env: Env,
+  supabase: ReturnType<typeof createSupabaseClient>,
+  userId: string
+): Promise<Profile> {
+  const existing = await getProfile(supabase, userId);
+  if (existing) return existing;
+
+  const lineProfile = await getLineProfile(env, userId);
+  return createProfile(supabase, userId, lineProfile?.displayName || null);
+}
+
+/**
+ * 報告を1本に集約。
+ * ここで ensureMutualLink を呼ぶことで、旧バージョンで片方向のまま
+ * 取り残されたペアが、次の1タップで黙って直る。
+ */
+async function handleReport(
+  env: Env,
+  supabase: ReturnType<typeof createSupabaseClient>,
+  profile: Profile,
+  actionType: ActionType,
+  replyToken: string
+): Promise<void> {
+  // 旧バージョンで片方向のまま取り残されたペアは、ここで黙って直る
+  const partnerId = await ensureMutualLink(supabase, profile);
+
+  const { streak } = await recordActivity(supabase, profile.line_user_id, actionType);
+  const baseMessage = getReportMessage(actionType, streak);
+
+  if (!partnerId) {
+    await replyMessage(env, replyToken, baseMessage);
+    return;
+  }
+
+  const partner = await getProfile(supabase, partnerId);
+  const message = `${baseMessage}\n\n${getAskMoodMessage(partner?.display_name)}`;
+  await replyMessage(env, replyToken, message, getMoodQuickReply(false));
+}
+
+/** 気持ちを送る（送信者への確認 + 相手へのプッシュ） */
+async function handleSendMood(
+  env: Env,
+  supabase: ReturnType<typeof createSupabaseClient>,
+  profile: Profile,
+  partnerId: string,
+  mood: MoodType,
+  replyToken: string,
+  isReply: boolean
+): Promise<void> {
+  await recordMood(supabase, profile.line_user_id, partnerId, mood);
+
+  const partner = await getProfile(supabase, partnerId);
+  await replyMessage(env, replyToken, getMoodSentMessage(mood, partner?.display_name ?? null));
+
+  // 相手へ。返事にもボタンを付けて、何度でも投げ合えるようにする。
+  // 押すのは人間なので機械的なループにはならない。1往復ごとに Push 1通。
+  const received = getMoodReceivedMessage(profile.display_name, mood, isReply);
+  await pushMessage(
+    env,
+    partnerId,
+    received + getReplyPromptMessage(),
+    getMoodQuickReply(true)
+  );
+}
+
+/** 相手のようすをまとめる */
+async function buildPartnerSnapshot(
+  supabase: ReturnType<typeof createSupabaseClient>,
+  me: Profile,
+  partner: Profile
+): Promise<PartnerSnapshot> {
+  const [lastActivity, moodToMe, moodFromMe] = await Promise.all([
+    getLastActivity(supabase, partner.line_user_id),
+    getLatestMood(supabase, partner.line_user_id, me.line_user_id),
+    getLatestMood(supabase, me.line_user_id, partner.line_user_id),
+  ]);
+
+  return {
+    displayName: partner.display_name,
+    lastActiveAt: new Date(partner.last_active_at),
+    lastAction: lastActivity ? lastActivity.action_type : null,
+    streakCount: partner.streak_count,
+    latestMood:
+      moodToMe && isMoodType(moodToMe.mood)
+        ? { mood: moodToMe.mood, at: new Date(moodToMe.created_at) }
+        : null,
+    myLatestMood:
+      moodFromMe && isMoodType(moodFromMe.mood)
+        ? { mood: moodFromMe.mood, at: new Date(moodFromMe.created_at) }
+        : null,
+    myStreakCount: me.streak_count,
+  };
+}
+
+/** 「どう？」への返事 */
+async function handleStatus(
+  env: Env,
+  supabase: ReturnType<typeof createSupabaseClient>,
+  profile: Profile,
+  replyToken: string
+): Promise<void> {
+  const partnerId = await ensureMutualLink(supabase, profile);
+  const partner = partnerId ? await getProfile(supabase, partnerId) : null;
+
+  if (!partner) {
+    await replyMessage(env, replyToken, getNoPartnerMessage());
+    return;
+  }
+
+  const lastActivity = await getLastActivity(supabase, partner.line_user_id);
+  if (!lastActivity) {
+    await replyMessage(env, replyToken, getStatusNoActivityMessage(partner.display_name));
+    return;
+  }
+
+  const snapshot = await buildPartnerSnapshot(supabase, profile, partner);
+  await replyMessage(env, replyToken, getStatusMessage(snapshot), getMoodQuickReply(false));
+}
+
+/** ペア登録コードの入力を処理 */
+async function handlePairSubmit(
+  supabase: ReturnType<typeof createSupabaseClient>,
+  profile: Profile,
+  code: string
+): Promise<string> {
+  if (!code || !/^[A-Z0-9]{8}$/.test(code)) {
+    return getPairingCodeInvalidMessage();
+  }
+
+  const targetUser = await findUserByPairingCode(supabase, code);
+  if (!targetUser) {
+    return getPairingCodeNotFoundMessage();
+  }
+  if (targetUser.line_user_id === profile.line_user_id) {
+    return getPairingSelfMessage();
+  }
+  if (
+    targetUser.emergency_line_user_id &&
+    targetUser.emergency_line_user_id !== profile.line_user_id
+  ) {
+    return getPairingTakenMessage();
+  }
+
+  await linkPartners(supabase, targetUser.line_user_id, profile.line_user_id);
+  return getPairingDoneMessage(targetUser.display_name);
+}
+
 // Messageイベント処理（テキストメッセージ）
 async function handleMessage(
   env: Env,
@@ -122,75 +277,35 @@ async function handleMessage(
   }
 
   const userId = event.source.userId;
-  const text = event.message.text.trim();
+  const profile = await ensureProfile(env, supabase, userId);
+  const command = classifyText(event.message.text);
 
-  // プロフィールが存在しない場合は作成
-  let profile = await getProfile(supabase, userId);
-  if (!profile) {
-    const lineProfile = await getLineProfile(env, userId);
-    profile = await createProfile(supabase, userId, lineProfile?.displayName || null);
-  }
+  switch (command.kind) {
+    case 'report':
+      await handleReport(env, supabase, profile, command.action, event.replyToken);
+      return;
 
-  let replyText: string;
+    case 'status':
+      await handleStatus(env, supabase, profile, event.replyToken);
+      return;
 
-  // テキストの正規化と厳密なパターンマッチング
-  const normalizedText = text.toLowerCase().trim();
-  
-  if (normalizedText === '外出' || normalizedText === '外に出た' || 
-      normalizedText === 'がいしゅつ' || normalizedText === 'そとにでた') {
-    const { profile: updatedProfile } = await recordActivity(supabase, userId, 'went_out');
-    const baseMessage = getWentOutMessage(updatedProfile.streak_count);
-
-    // 家族が登録されている場合は気分を聞く
-    if (profile.emergency_line_user_id) {
-      const message = `${baseMessage}\n\n${getAskMoodMessage()}`;
-      await replyMessage(env, event.replyToken, message, getMoodQuickReply(false));
+    case 'pair_submit': {
+      const replyText = await handlePairSubmit(supabase, profile, command.code);
+      await replyMessage(env, event.replyToken, replyText);
       return;
     }
-    replyText = baseMessage;
-  } else if (normalizedText === '在宅' || normalizedText === '家で元気' || 
-             normalizedText === 'ざいたく' || normalizedText === 'いえでげんき' ||
-             normalizedText === '家にいる' || normalizedText === 'いえにいる') {
-    await recordActivity(supabase, userId, 'stayed_home');
-    const baseMessage = getStayedHomeMessage();
 
-    // 家族が登録されている場合は気分を聞く
-    if (profile.emergency_line_user_id) {
-      const message = `${baseMessage}\n\n${getAskMoodMessage()}`;
-      await replyMessage(env, event.replyToken, message, getMoodQuickReply(false));
+    case 'pair_request': {
+      const code = await generatePairingCode(supabase, userId);
+      await replyMessage(env, event.replyToken, getPairingCodeMessage(code));
       return;
     }
-    replyText = baseMessage;
-  } else if (text === '家族登録') {
-    // ペアリングコードを発行
-    const code = await generatePairingCode(supabase, userId);
-    replyText = `🔗 家族登録用コード\n\n【 ${code} 】\n\nこのコードを見守ってくれる家族に伝えてください。\n\n家族の方は、このBotを友だち追加して\n「見守り ${code}」\nと送信してください。`;
-  } else if (text.startsWith('見守り ') || text.startsWith('見守り')) {
-    // ペアリングコードで家族登録
-    const code = text.replace(/^見守り\s*/, '').trim().toUpperCase();
-    
-    // 厳密なバリデーション: 8文字の英数字のみ
-    if (!code || !/^[A-Z0-9]{8}$/.test(code)) {
-      replyText = '正しい形式のコードを入力してください。\n例：見守り ABC123XY\n\n※8文字の英数字で入力してください。';
-    } else {
-      const targetUser = await findUserByPairingCode(supabase, code);
-      if (!targetUser) {
-        replyText = 'コードが見つかりません。\n\n以下の可能性があります：\n• 有効期限切れ（24時間）\n• コードが間違っている\n• すでに使用済み';
-      } else if (targetUser.line_user_id === userId) {
-        replyText = '自分自身を見守り対象にすることはできません。';
-      } else if (targetUser.emergency_line_user_id) {
-        replyText = 'このユーザーは既に他の家族に見守り登録されています。';
-      } else {
-        await linkFamilyMember(supabase, targetUser.line_user_id, userId);
-        replyText = `✅ 登録完了！\n\n${targetUser.display_name || 'ユーザー'}さんの見守り登録が完了しました。\n\n48時間以上反応がない場合、あなたに通知が届きます。`;
-      }
-    }
-  } else {
-    // 未対応のテキストは無視（または案内メッセージ）
-    replyText = '下のメニューボタンをタップしてね 👇';
   }
 
-  await replyMessage(env, event.replyToken, replyText);
+  // 何に一致しなかったかを残す。リッチメニューが送る文字列が
+  // 語彙表とずれていると報告が丸ごと死ぬので、ここだけは必ず見えるようにする。
+  console.log(`Unmatched text: ${JSON.stringify(event.message.text)}`);
+  await replyMessage(env, event.replyToken, getFallbackMessage());
 }
 
 // Postbackイベント処理
@@ -201,77 +316,42 @@ async function handlePostback(
 ): Promise<void> {
   const userId = event.source.userId;
   const data = new URLSearchParams(event.postback.data);
-  const action = data.get('action') as PostbackAction | null;
+  const action = data.get('action');
 
   if (!action) {
     console.log('No action in postback data');
     return;
   }
 
-  // プロフィールが存在しない場合は作成
-  let profile = await getProfile(supabase, userId);
-  if (!profile) {
-    const lineProfile = await getLineProfile(env, userId);
-    profile = await createProfile(supabase, userId, lineProfile?.displayName || null);
-  }
+  const profile = await ensureProfile(env, supabase, userId);
 
-  // 外出/在宅の処理
+  // 外出/おうちの報告
   if (action === 'out' || action === 'home') {
-    const actionType = action === 'out' ? 'went_out' : 'stayed_home';
-    const { profile: updatedProfile } = await recordActivity(supabase, userId, actionType);
-
-    const baseMessage = action === 'out'
-      ? getWentOutMessage(updatedProfile.streak_count)
-      : getStayedHomeMessage();
-
-    // 家族が登録されている場合は気分を聞く
-    if (profile.emergency_line_user_id) {
-      const message = `${baseMessage}\n\n${getAskMoodMessage()}`;
-      await replyMessage(env, event.replyToken, message, getMoodQuickReply(false));
-    } else {
-      await replyMessage(env, event.replyToken, baseMessage);
-    }
+    const actionType: ActionType = action === 'out' ? 'went_out' : 'stayed_home';
+    await handleReport(env, supabase, profile, actionType, event.replyToken);
     return;
   }
 
-  // 気分選択の処理（高齢者 → 家族）
+  // 相手のようす
+  if (action === 'status') {
+    await handleStatus(env, supabase, profile, event.replyToken);
+    return;
+  }
+
+  // 気持ちを送る
   const mood = extractMoodFromAction(action);
-  if (mood && !action.startsWith('reply_')) {
-    if (!profile.emergency_line_user_id) {
-      await replyMessage(env, event.replyToken, getNoFamilyMessage());
+  if (mood) {
+    const isReply = action.startsWith('reply_');
+
+    // 相手を特定する。自分の行が空でも、相手側から張られていれば拾って直す
+    const partnerId = await ensureMutualLink(supabase, profile);
+
+    if (!partnerId) {
+      await replyMessage(env, event.replyToken, getNoPartnerMessage());
       return;
     }
 
-    // 気分を記録
-    await recordMood(supabase, userId, profile.emergency_line_user_id, mood);
-
-    // 送信者に確認メッセージ
-    await replyMessage(env, event.replyToken, getMoodSentMessage(mood));
-
-    // 家族にPush通知（気持ちを返すボタン付き）
-    const familyMessage = getMoodReceivedMessage(profile.display_name, mood);
-    await pushMessage(env, profile.emergency_line_user_id, familyMessage, getMoodQuickReply(true));
-    return;
-  }
-
-  // 気分の返信処理（家族 → 高齢者）
-  if (mood && action.startsWith('reply_')) {
-    // この家族が見守っている高齢者を取得
-    const watchedUser = await getWatchedUser(supabase, userId);
-    if (!watchedUser) {
-      await replyMessage(env, event.replyToken, '見守り対象の方が見つかりませんでした。');
-      return;
-    }
-
-    // 気分を記録
-    await recordMood(supabase, userId, watchedUser.line_user_id, mood);
-
-    // 家族に確認メッセージ
-    await replyMessage(env, event.replyToken, getMoodReplySentMessage(mood));
-
-    // 高齢者にPush通知
-    const elderMessage = getMoodReplyReceivedMessage(profile.display_name, mood);
-    await pushMessage(env, watchedUser.line_user_id, elderMessage);
+    await handleSendMood(env, supabase, profile, partnerId, mood, event.replyToken, isReply);
     return;
   }
 

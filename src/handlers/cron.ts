@@ -6,20 +6,24 @@ import {
   getInactiveUsers48h,
   updateUserStatus,
 } from '../services/supabase';
-import { getReminder24hMessage, getEmergency48hMessage } from '../utils/messages';
+import {
+  getReminder24hMessage,
+  getQuiet48hMessage,
+  getQuiet48hPartnerMessage,
+} from '../utils/messages';
 
 // Cronジョブハンドラ
 export async function handleCron(env: Env): Promise<void> {
   const supabase = createSupabaseClient(env);
 
-  // 24時間無反応ユーザーにリマインド送信
+  // まる1日あいた人に、そっとリマインド
   await send24hReminders(env, supabase);
 
-  // 48時間無反応ユーザーに緊急確認送信
-  await send48hEmergencyAlerts(env, supabase);
+  // 2日あいた人と、その相手に声かけ
+  await send48hQuietNotices(env, supabase);
 }
 
-// 24時間無反応ユーザーへのリマインド
+// まる1日、報告がない人にそっと声をかける
 async function send24hReminders(
   env: Env,
   supabase: ReturnType<typeof createSupabaseClient>
@@ -30,7 +34,6 @@ async function send24hReminders(
 
   for (const user of inactiveUsers) {
     try {
-      // リマインドメッセージを送信
       await pushMessage(env, user.line_user_id, getReminder24hMessage());
 
       // ステータスを yellow に更新
@@ -43,8 +46,8 @@ async function send24hReminders(
   }
 }
 
-// 48時間無反応ユーザーへの緊急確認
-async function send48hEmergencyAlerts(
+// 2日あいた人と、その相手に声をかける
+async function send48hQuietNotices(
   env: Env,
   supabase: ReturnType<typeof createSupabaseClient>
 ): Promise<void> {
@@ -54,17 +57,20 @@ async function send48hEmergencyAlerts(
 
   for (const user of inactiveUsers) {
     try {
-      // 緊急確認メッセージを本人に送信
-      await pushMessage(env, user.line_user_id, getEmergency48hMessage());
+      // 本人へ
+      await pushMessage(env, user.line_user_id, getQuiet48hMessage());
 
       // ステータスを red に更新
       await updateUserStatus(supabase, user.line_user_id, 'red');
 
-      // 家族のLINEに緊急通知を送信
+      // 相手へ
       if (user.emergency_line_user_id) {
-        const familyMessage = `⚠️【見守りアラート】\n\nあなたが見守り登録している\n「${user.display_name || 'ご家族'}」さんから\n48時間以上おでかけチェックへの\n反応がありません。\n\n直接連絡を取って\n安否確認をお願いします。`;
-        await pushMessage(env, user.emergency_line_user_id, familyMessage);
-        console.log(`Sent family alert to: ${user.emergency_line_user_id}`);
+        await pushMessage(
+          env,
+          user.emergency_line_user_id,
+          getQuiet48hPartnerMessage(user.display_name)
+        );
+        console.log(`Sent quiet notice to partner: ${user.emergency_line_user_id}`);
       }
 
       // 外部Webhookにも通知（設定されている場合）
@@ -75,9 +81,9 @@ async function send48hEmergencyAlerts(
         user.emergency_email
       );
 
-      console.log(`Sent 48h emergency alert for user: ${user.line_user_id}`);
+      console.log(`Sent 48h quiet notice for user: ${user.line_user_id}`);
     } catch (error) {
-      console.error(`Failed to send emergency alert for ${user.line_user_id}:`, error);
+      console.error(`Failed to send quiet notice for ${user.line_user_id}:`, error);
     }
   }
 }

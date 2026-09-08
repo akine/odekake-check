@@ -13,20 +13,58 @@ export interface Env {
 // Supabase テーブル型定義
 export type UserStatus = 'green' | 'yellow' | 'red';
 export type ActionType = 'went_out' | 'stayed_home';
-export type MoodType = 'good' | 'normal' | 'tired';
 
-// 気分の絵文字マッピング
+/**
+ * 送り合える気持ち。
+ * good / normal / tired は初期からある値で、過去ログと配信済みボタンが
+ * まだ使っているため絶対に消さない。以降は追加のみ。
+ */
+export type MoodType =
+  | 'good'
+  | 'normal'
+  | 'tired'
+  | 'love'
+  | 'miss'
+  | 'thanks'
+  | 'sleepy';
+
 export const MOOD_EMOJI: Record<MoodType, string> = {
   good: '😊',
   normal: '😐',
   tired: '😫',
+  love: '❤️',
+  miss: '🥺',
+  thanks: '🙏',
+  sleepy: '😴',
 };
 
 export const MOOD_LABEL: Record<MoodType, string> = {
   good: '元気',
   normal: 'ふつう',
-  tired: '疲れた',
+  tired: 'つかれた',
+  love: '大好き',
+  miss: '会いたい',
+  thanks: 'ありがとう',
+  sleepy: 'ねむい',
 };
+
+/**
+ * ボタンに並べる順番。LINE のクイックリプライは横スクロールするので、
+ * いちばん送りたいものを先頭に置く。
+ * 'normal' は選択肢から外す（過去ログの表示用に型としては残す）。
+ */
+export const MOOD_PICKER: MoodType[] = [
+  'love',
+  'miss',
+  'good',
+  'thanks',
+  'tired',
+  'sleepy',
+];
+
+export function isMoodType(value: string): value is MoodType {
+  return Object.prototype.hasOwnProperty.call(MOOD_EMOJI, value);
+}
 
 export interface Profile {
   line_user_id: string;
@@ -36,7 +74,7 @@ export interface Profile {
   emergency_email: string | null;
   emergency_line_user_id: string | null;
   pairing_code: string | null;
-  pairing_code_expires_at?: string | null; // TODO: DBスキーマに追加する必要があります
+  pairing_code_expires_at?: string | null;
   status: UserStatus;
 }
 
@@ -102,10 +140,10 @@ export interface LineProfile {
 }
 
 // Postback アクション型
-export type PostbackAction =
-  | 'out'
-  | 'home'
-  | 'mood_good'
-  | 'mood_normal'
-  | 'mood_tired'
-  | 'reply_mood';
+/**
+ * postback の action 文字列。
+ * リッチメニューと配信済みメッセージのボタンに焼き込まれているため、
+ * 表示ラベルは変えても、この文字列は絶対に変えない。
+ * 気持ちは `mood_<MoodType>` / `reply_mood_<MoodType>` の形で増やせる。
+ */
+export type PostbackAction = 'out' | 'home' | 'status' | (string & {});
